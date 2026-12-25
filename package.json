@@ -1,1 +1,40 @@
-{"dependencies":{"@modelcontextprotocol/sdk":"^1.32.2","express":"^5.1.0","zod":"^3.25.76"},"description":"Unified preflight spend gate and cryptographic permit layer for Stripe (ACP/SPT/virtual cards) and Crypto (USDC over x402 V2 on Base and Solana). Mock mode by default, append-before-execute JSONL ledger, hard clamps $25/tx, $5 x402, $50/day. No live keys.","devDependencies":{"@types/express":"^5.0.0","@types/node":"^22.0.0","tsx":"^4.19.0","typescript":"^5.9.2","vitest":"^3.2.4"},"name":"twzrd-trust-mcp","files":["dist/src","README.md"],"scripts":{"build":"tsc","dev":"tsx watch src/server.ts","prepare":"npm run build","start":"node --env-file=.env dist/src/server.js","test":"vitest run","typecheck":"tsc --noEmit"},"type":"module","version":"0.1.0"}
+{
+  "name": "twzrd-trust-mcp",
+  "version": "0.1.1",
+  "description": "Local MCP server an agent asks before it pays. Checks the quote, an allowlist and spending caps, and refuses a payment it already allowed until the outcome is recorded. Stripe cards and tokens, USDC over x402 on Base and Solana. Never pays or holds a wallet key.",
+  "type": "module",
+  "bin": {
+    "twzrd-trust-mcp": "dist/src/cli.js"
+  },
+  "files": [
+    "dist/src",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.9.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/twzrd-sol/twzrd-trust-mcp.git"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx watch src/server.ts",
+    "prepare": "npm run build",
+    "start": "node --env-file-if-exists=.env dist/src/cli.js",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "express": "^5.1.0",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.9.2",
+    "vitest": "^3.2.4"
+  }
+}

@@ -1,6 +1,7 @@
-import express, { type Request, type Response } from "express";
+import type { Express, Request, Response } from "express";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
+import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { loadConfig, type GateConfig } from "./config.js";
@@ -49,7 +50,7 @@ const sptShape = z
 export function createMcpServer(config: GateConfig, gate: Gate): McpServer {
   const server = new McpServer({
     name: "twzrd-trust-mcp",
-    version: "0.1.0",
+    version: "0.1.1",
   });
 
   server.tool(
@@ -63,7 +64,7 @@ export function createMcpServer(config: GateConfig, gate: Gate): McpServer {
 
   server.tool(
     "gate_check_permit",
-    "Run input, confirmation, expiry, rail/network/currency, allowlist, quote binding, per-tx / x402 / daily caps, replay, rail-fallback, and duplicate-intent (same merchant + resource + amount still pending) checks in order, then issue a signed permit receipt on allow. Logs the decision to the JSONL ledger BEFORE returning. A deny never executes. Quote object is required; SHA256(JCS(quote)) is verified pre-execution.",
+    "Run input, confirmation, expiry, rail/network/currency, allowlist, quote binding, per-tx / x402 / daily caps, replay, rail-fallback, and duplicate-intent (same merchant + resource + amount already allowed, outcome not recorded) checks in order, then issue a signed permit receipt on allow. Logs the decision to the JSONL ledger BEFORE returning. A deny never executes. Quote object is required; SHA256(JCS(quote)) is verified pre-execution.",
     {
       buyer_intent: z.string(),
       rail: z.enum(["stripe_spt", "stripe_card", "usdc_x402"]),
@@ -110,7 +111,7 @@ export function createMcpServer(config: GateConfig, gate: Gate): McpServer {
 
   server.tool(
     "gate_record_settlement",
-    "Append a settlement outcome against a permit hash. Amount/currency must match the permit exactly, or the settlement is rejected.",
+    "Record what happened to an allowed payment. Until this is called, the same payment (merchant + resource + amount) stays blocked, even after its permit expires. Record 'failed' only after checking with the wallet or the seller that no money moved: a timeout or a lost reply is not a failure. Amount and currency must match the permit exactly, or the settlement is rejected.",
     {
       permit_hash: z.string(),
       settlement_ref: z.string(),
@@ -136,9 +137,13 @@ export function createMcpServer(config: GateConfig, gate: Gate): McpServer {
   return server;
 }
 
-export function createApp(config: GateConfig): express.Express {
-  const app = express();
-  app.use(express.json());
+export function createApp(config: GateConfig): Express {
+  // Also refuses requests whose Host is not this machine, so a web
+  // page open in the user's browser cannot reach the gate.
+  const app = createMcpExpressApp();
+  // One gate for the life of the server: a new one per request would
+  // sign every permit with a key that gate_status never shows.
+  const gate = new Gate(config, new JsonlLedger(config.ledgerPath));
 
   app.get("/health", (_req: Request, res: Response) => {
     res.json({ ok: true, service: "twzrd-trust-mcp", mode: config.mode });
@@ -146,7 +151,6 @@ export function createApp(config: GateConfig): express.Express {
 
   // Stateless Streamable HTTP: one transport per request.
   app.post("/mcp", async (req: Request, res: Response) => {
-    const gate = new Gate(config, new JsonlLedger(config.ledgerPath));
     const server = createMcpServer(config, gate);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
@@ -185,7 +189,12 @@ export function createApp(config: GateConfig): express.Express {
 export function start(): void {
   const config = loadConfig();
   const app = createApp(config);
-  app.listen(config.port, "127.0.0.1", () => {
+  app.listen(config.port, "127.0.0.1", (err?: Error) => {
+    if (err) {
+      console.error(`twzrd-trust-mcp could not start: ${err.message}`);
+      process.exitCode = 1;
+      return;
+    }
     // eslint-disable-next-line no-console
     console.log(
       `twzrd-trust-mcp listening on http://127.0.0.1:${config.port}/mcp (mode=${config.mode})`,

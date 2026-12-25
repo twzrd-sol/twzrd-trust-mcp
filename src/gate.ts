@@ -7,7 +7,7 @@ import {
   MAX_X402_USDC,
   type GateConfig,
 } from "./config.js";
-import { JsonlLedger, amountToMicroUsd } from "./ledger.js";
+import { JsonlLedger, LedgerError, amountToMicroUsd } from "./ledger.js";
 import {
   usdcAssetForNetwork,
   type CheckResult,
@@ -157,7 +157,36 @@ export class Gate {
     }
   }
 
+  /**
+   * Reading the ledger, deciding and recording the decision happen
+   * under one lock, so two processes cannot both allow a payment.
+   * If the ledger cannot be used, the answer is a deny.
+   */
   checkPermit(input: GateCheckPermitInput): GateCheckResult {
+    try {
+      return this.ledger.withLock(() => this.decide(input));
+    } catch (err) {
+      const reason = err instanceof LedgerError ? err.code : "ledger_unreadable";
+      return {
+        decision_id: randomUUID(),
+        timestamp: new Date().toISOString(),
+        allow: false,
+        deny_reasons: [reason],
+        permit_hash: null,
+        permit_receipt: null,
+        checks: {
+          ledger: {
+            pass: false,
+            reason,
+            detail: err instanceof Error ? err.message : String(err),
+          },
+        },
+        mode: this.config.mode,
+      };
+    }
+  }
+
+  private decide(input: GateCheckPermitInput): GateCheckResult {
     const decisionId = randomUUID();
     const timestamp = new Date().toISOString();
     const nowMs = Date.now();
@@ -228,7 +257,14 @@ export class Gate {
         if (req.scheme !== "exact") inputErrors.push('x402 scheme must be "exact"');
         if (req.network !== network) inputErrors.push("x402 network must equal permit network");
         if (network === "eip155:8453" || network === "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp") {
-          if (req.asset !== usdcAssetForNetwork(network)) {
+          // Base addresses are hex, so letter case carries no meaning.
+          // Solana mints are base58, where it does.
+          const asset = usdcAssetForNetwork(network);
+          const sameAsset =
+            network === "eip155:8453"
+              ? String(req.asset).toLowerCase() === asset.toLowerCase()
+              : req.asset === asset;
+          if (!sameAsset) {
             inputErrors.push("x402 asset must be the USDC asset for the network");
           }
         }
@@ -420,9 +456,9 @@ export class Gate {
 
     // ---- 15. Duplicate intent (same payment already pending) ----
     // Scoped to this one payment identity only: other merchants,
-    // resources and amounts are unaffected. The block lifts when
-    // the first permit is resolved by a recorded settlement
-    // (settled / failed / refunded) or its permit expires.
+    // resources and amounts are unaffected. The block lifts only
+    // when an outcome is recorded for the first permit (settled /
+    // failed / refunded). Expiry does not lift it.
     let duplicateIntentHash: string | null = null;
     try {
       duplicateIntentHash = Gate.computeDuplicateIntentHash(input);
@@ -437,13 +473,13 @@ export class Gate {
         resourceUrl: input.resource_url,
         amountMicro: micro,
         excludeNonce: input.nonce,
-        nowMs,
       });
       if (pending) {
+        const expired = !(Date.parse(pending.expires_at ?? "") > nowMs);
         fail(
           "duplicate_intent",
           "duplicate_intent_pending",
-          `same merchant + resource + amount already allowed in permit ${pending.permit_hash} (decision ${pending.decision_id}) and still pending: no settlement recorded and permit not expired`,
+          `same merchant + resource + amount already allowed in permit ${pending.permit_hash} (decision ${pending.decision_id}) and no outcome is recorded${expired ? "; that permit has expired, but the payment may still have gone through" : ""}. Check the wallet or the seller, then call gate_record_settlement. A timeout or a lost reply is not a failed payment`,
         );
       } else pass("duplicate_intent");
     }
@@ -551,6 +587,21 @@ export class Gate {
   }
 
   recordSettlement(input: SettlementInput): SettlementResult {
+    try {
+      return this.ledger.withLock(() => this.settle(input));
+    } catch (err) {
+      return {
+        decision_id: randomUUID(),
+        timestamp: new Date().toISOString(),
+        recorded: false,
+        deny_reasons: [err instanceof LedgerError ? err.code : "ledger_unreadable"],
+        permit_hash: input.permit_hash,
+        mode: this.config.mode,
+      };
+    }
+  }
+
+  private settle(input: SettlementInput): SettlementResult {
     const decisionId = randomUUID();
     const timestamp = new Date().toISOString();
     const denyReasons: string[] = [];
@@ -618,7 +669,12 @@ export class Gate {
     };
   }
 
+  /** Throws a LedgerError when the ledger cannot be used. */
   status(): Record<string, unknown> {
+    return this.ledger.withLock(() => this.report());
+  }
+
+  private report(): Record<string, unknown> {
     const now = new Date().toISOString();
     const day = now.slice(0, 10);
     const spentMicro = this.ledger.spendTodayMicroUsd(day);

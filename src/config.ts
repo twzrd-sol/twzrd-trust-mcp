@@ -12,6 +12,8 @@
  * tests/fixtures/allowlist.json, never in runtime defaults.
  */
 import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 export const MAX_PER_TX_USD = 25;
 export const MAX_X402_USDC = 5;
@@ -37,7 +39,9 @@ function num(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
   const raw = env[key];
   if (raw === undefined || raw === "") return fallback;
   const parsed = Number(raw);
-  return Number.isFinite(parsed) ? parsed : fallback;
+  // Falling back would turn a mistyped limit into the highest one.
+  if (!Number.isFinite(parsed)) throw new Error(`${key} must be a number, got "${raw}"`);
+  return parsed;
 }
 
 function str(env: NodeJS.ProcessEnv, key: string, fallback: string): string {
@@ -90,7 +94,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GateConfig {
     maxX402Usdc,
     maxDailyUsd,
     allowedMerchants: loadAllowlist(env),
-    ledgerPath: str(env, "GATE_LEDGER_PATH", "./data/ledger.jsonl"),
+    ledgerPath: str(
+      env,
+      "GATE_LEDGER_PATH",
+      // Not relative to the working directory: started from another
+      // folder, the gate would forget every payment it had allowed.
+      join(homedir(), ".twzrd", "trust-mcp", "ledger.jsonl"),
+    ),
     port: num(env, "PORT", 3003),
   };
 

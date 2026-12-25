@@ -12,7 +12,7 @@ export type Network =
 
 export type Currency = "USD" | "USDC";
 
-export const BASE_USDC_ASSET = "0x833589fCD6eDb6E08f4c7C32D4f71b54bd029029";
+export const BASE_USDC_ASSET = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 export const SOLANA_USDC_ASSET = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 
 export function usdcAssetForNetwork(network: Network): string {
@@ -102,6 +102,8 @@ export type DenyReason =
   | "rail_fallback_attempted"
   | "duplicate_intent_pending"
   | "ledger_append_failed"
+  | "ledger_unreadable"
+  | "ledger_locked"
   | "unknown_permit"
   | "settlement_amount_mismatch";
 

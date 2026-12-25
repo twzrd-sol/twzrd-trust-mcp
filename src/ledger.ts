@@ -1,6 +1,29 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
 import { dirname } from "node:path";
 import type { LedgerEntry } from "./types.js";
+
+/** How long to wait for another process to finish its decision. */
+const LOCK_WAIT_MS = 2_000;
+
+/** The ledger could not be used, so nothing may be allowed. */
+export class LedgerError extends Error {
+  constructor(
+    readonly code: "ledger_unreadable" | "ledger_locked",
+    message: string,
+  ) {
+    super(message);
+    this.name = "LedgerError";
+  }
+}
 
 /**
  * Append-only JSONL ledger. Entries are appended, never edited or
@@ -15,8 +38,48 @@ export class JsonlLedger {
     mkdirSync(dirname(path), { recursive: true });
   }
 
+  /**
+   * Run fn while no other process can decide on this ledger. Without
+   * this, two processes can both read "no duplicate" and both allow.
+   * A lock left by a process that died is not removed here: guessing
+   * wrong would let two payments through, so a person removes it.
+   */
+  withLock<T>(fn: () => T): T {
+    const lock = `${this.path}.lock`;
+    const deadline = Date.now() + LOCK_WAIT_MS;
+    let fd: number | undefined;
+    while (fd === undefined) {
+      try {
+        fd = openSync(lock, "wx");
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+        if (Date.now() >= deadline) {
+          throw new LedgerError(
+            "ledger_locked",
+            `another gate process holds ${lock}; if none is running, delete that file`,
+          );
+        }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+      }
+    }
+    try {
+      return fn();
+    } finally {
+      closeSync(fd);
+      unlinkSync(lock);
+    }
+  }
+
+  /** Returns only once the entry has been flushed to disk. */
   append(entry: LedgerEntry): LedgerEntry {
-    appendFileSync(this.path, JSON.stringify(entry) + "\n", "utf8");
+    const bytes = Buffer.from(JSON.stringify(entry) + "\n", "utf8");
+    const fd = openSync(this.path, "a");
+    try {
+      for (let n = 0; n < bytes.length; ) n += writeSync(fd, bytes, n);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
     return entry;
   }
 
@@ -24,16 +87,28 @@ export class JsonlLedger {
     if (!existsSync(this.path)) return [];
     const text = readFileSync(this.path, "utf8");
     const entries: LedgerEntry[] = [];
-    for (const line of text.split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
+    // A damaged line may be the record of a payment that was allowed.
+    // Skipping it would allow that payment again, so refuse instead.
+    const damaged = (line: number): LedgerError =>
+      new LedgerError(
+        "ledger_unreadable",
+        `${this.path} line ${line} is damaged; it may record an allowed payment, so a person must repair it`,
+      );
+    const lines = text.split("\n");
+    if (lines.pop() !== "") throw damaged(lines.length + 1);
+    lines.forEach((line, i) => {
+      if (!line.trim()) return;
+      let entry: unknown;
       try {
-        entries.push(JSON.parse(trimmed) as LedgerEntry);
+        entry = JSON.parse(line);
       } catch {
-        // A corrupt line must not hide the rest of the ledger.
-        continue;
+        throw damaged(i + 1);
       }
-    }
+      if (typeof entry !== "object" || entry === null || !("type" in entry)) {
+        throw damaged(i + 1);
+      }
+      entries.push(entry as LedgerEntry);
+    });
     return entries;
   }
 
@@ -89,9 +164,10 @@ export class JsonlLedger {
 
   /**
    * An earlier ALLOW for the same payment identity (merchant +
-   * resource + normalized amount) that is still pending: no
-   * resolving settlement recorded for its permit, and its permit
-   * has not expired. Entries with the caller's own nonce are
+   * resource + normalized amount) whose outcome is not recorded.
+   * An expired permit still counts: expiry says nothing about
+   * whether the payment went through, and a lost reply is exactly
+   * when nobody knows. Entries with the caller's own nonce are
    * excluded — that case is replay, not a duplicate retry.
    * Denied entries never block. This is the duplicate-intent
    * (double-charge) guard: a retry carries a fresh nonce, a fresh
@@ -103,7 +179,6 @@ export class JsonlLedger {
     resourceUrl: string;
     amountMicro: bigint;
     excludeNonce: string;
-    nowMs: number;
   }): LedgerEntry | undefined {
     const entries = this.readAll();
     const resolvedPermits = new Set(
@@ -130,8 +205,6 @@ export class JsonlLedger {
         return false;
       }
       if (micro !== opts.amountMicro) return false;
-      const expiresMs = Date.parse(e.expires_at ?? "");
-      if (!Number.isFinite(expiresMs) || expiresMs <= opts.nowMs) return false;
       if (e.permit_hash && resolvedPermits.has(e.permit_hash)) return false;
       return true;
     });

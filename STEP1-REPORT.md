@@ -1,5 +1,8 @@
 # Step 1 — intent-scoped duplicate block (local, unreviewed)
 
+> Changed in 0.1.1: an expired permit no longer lifts the block. Only a recorded
+> outcome does. The rest of this report describes 0.1.0.
+
 Date: 2026-12-24 ~21:31 CST. Scope of the GO: local build only.
 No money, no publish, no live wiring. Held at review.
 

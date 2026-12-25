@@ -659,7 +659,7 @@ describe("duplicate-intent block — double-charge guard", () => {
     expect(retry.deny_reasons).toContain("duplicate_intent_pending");
   });
 
-  it("lifts once the first permit has expired", () => {
+  it("still blocks after the first permit has expired, because nobody knows if it was paid", () => {
     const config = testConfig();
     const gate = new Gate(config);
     // Seed an allowed, already-expired permit for the same payment
@@ -685,7 +685,18 @@ describe("duplicate-intent block — double-charge guard", () => {
       source: "twzrd-trust-mcp",
     });
     const attempt = gate.checkPermit(openRouterAttempt());
-    expect(attempt.allow).toBe(true);
+    expect(attempt.deny_reasons).toEqual(["duplicate_intent_pending"]);
+    expect(attempt.checks.duplicate_intent?.detail).toContain("may still have gone through");
+    expect(
+      gate.recordSettlement({
+        permit_hash: "a".repeat(64),
+        settlement_ref: "checked-wallet-no-transfer",
+        status: "failed",
+        settled_amount: "10.00",
+        settled_currency: "USD",
+      }).recorded,
+    ).toBe(true);
+    expect(gate.checkPermit(openRouterAttempt()).allow).toBe(true);
   });
 
   it("a denied first attempt does not block the retry", () => {
