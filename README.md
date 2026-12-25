@@ -32,10 +32,14 @@ Call `gate_check_permit`, pay only if `allow` is true, then call
 
 ## How it stops a second payment
 
-Once a payment is allowed, the same seller, resource and amount are refused with
-`duplicate_intent_pending` until an outcome is recorded. A new nonce, a new quote or
-different wording does not get past this, and neither does waiting for the first
-permit to expire.
+Once a payment is allowed, another one for the same resource and amount is refused
+with `duplicate_intent_pending` until an outcome is recorded. A new nonce, a new quote
+or different wording does not get past this. Neither does waiting for the first permit
+to expire, or switching to a card, another network or another seller address.
+
+Small differences in how the resource address is written do not matter either: letter
+case in the host name, `:443`, a `#` part, a slash at the end or the order of the query
+parameters.
 
 If the reply is lost, look in the wallet or ask the seller first. Then record what
 you found. **A timeout is not a failed payment.** Recording `failed` allows the
@@ -46,7 +50,8 @@ The answer is also no when:
 - the record file is damaged (`ledger_unreadable`). A damaged line may be a payment
   that was allowed. Check the wallet for it before you repair or remove the line.
 - another gate process is holding the record for more than two seconds
-  (`ledger_locked`). If none is running, delete the `.lock` file it names.
+  (`ledger_locked`). If none is running, delete the `.lock` file it names. Deleting it
+  while a gate is using it also gives this answer.
 
 ## What it can check
 
@@ -76,8 +81,13 @@ disk. Deleting it forgets every payment.
 
 ## Limits
 
-- A retry at a different price, or with a different resource address, counts as a
-  new payment.
+- A retry at a different price, or with a different path or query value in the
+  resource address, counts as a new payment. If a seller adds a fee for one way of
+  paying, switching to it changes the price.
+- Two sellers that use the same resource address and price block each other until the
+  first outcome is recorded.
+- An allowed payment counts toward the daily limit even if it later failed or was
+  refunded.
 - After `settled` is recorded, the same purchase is allowed again. The gate cannot
   tell a second purchase from an agent that forgot the first.
 - `confirmation_ref` is taken on trust. The gate does not check that a person agreed.
@@ -104,8 +114,10 @@ payment. The decision is written to disk before the answer is given.
 - Payments in USDC on Base work. 0.1.0 expected a wrong token address and refused
   every one.
 - An expired permit no longer allows the same payment again.
+- Neither does writing the resource address another way, or paying the same seller by
+  card or on another network.
 - Several gate processes can no longer allow the same payment at once.
-- A damaged record file now stops payments. 0.1.0 skipped damaged lines.
+- A damaged or incomplete record now stops payments. 0.1.0 skipped it.
 - `npx twzrd-trust-mcp` starts the server.
 - The record file moved from `./data/ledger.jsonl` to your home folder. To keep using
   the old one, set `GATE_LEDGER_PATH`.

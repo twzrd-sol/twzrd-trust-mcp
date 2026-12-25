@@ -1,10 +1,12 @@
 import {
   closeSync,
   existsSync,
+  fstatSync,
   fsyncSync,
   mkdirSync,
   openSync,
   readFileSync,
+  statSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
@@ -65,7 +67,14 @@ export class JsonlLedger {
     try {
       return fn();
     } finally {
+      // Remove only the lock taken here. If someone deleted it while it
+      // was in use, the file there now may belong to another process.
+      const mine = fstatSync(fd).ino;
+      const now = statSync(lock, { throwIfNoEntry: false })?.ino;
       closeSync(fd);
+      if (now !== mine) {
+        throw new LedgerError("ledger_locked", `${lock} was deleted while this gate was using it`);
+      }
       unlinkSync(lock);
     }
   }
@@ -104,10 +113,8 @@ export class JsonlLedger {
       } catch {
         throw damaged(i + 1);
       }
-      if (typeof entry !== "object" || entry === null || !("type" in entry)) {
-        throw damaged(i + 1);
-      }
-      entries.push(entry as LedgerEntry);
+      if (!isEntry(entry)) throw damaged(i + 1);
+      entries.push(entry);
     });
     return entries;
   }
@@ -163,19 +170,21 @@ export class JsonlLedger {
   }
 
   /**
-   * An earlier ALLOW for the same payment identity (merchant +
-   * resource + normalized amount) whose outcome is not recorded.
+   * An earlier ALLOW for the same payment identity (resource +
+   * amount, both normalized) whose outcome is not recorded.
+   * The recipient is left out on purpose: a seller has a different
+   * address on each network and another id for cards, so a retry that
+   * switches between them would otherwise look like a new payment.
    * An expired permit still counts: expiry says nothing about
    * whether the payment went through, and a lost reply is exactly
    * when nobody knows. Entries with the caller's own nonce are
    * excluded — that case is replay, not a duplicate retry.
    * Denied entries never block. This is the duplicate-intent
    * (double-charge) guard: a retry carries a fresh nonce, a fresh
-   * quote expiry and reworded intent prose, but the same merchant,
-   * resource and amount.
+   * quote expiry and reworded intent prose, but the same resource
+   * and amount.
    */
   findPendingDuplicate(opts: {
-    merchant: string;
     resourceUrl: string;
     amountMicro: bigint;
     excludeNonce: string;
@@ -191,20 +200,13 @@ export class JsonlLedger {
         )
         .map((e) => e.permit_hash as string),
     );
+    const resource = resourceKey(opts.resourceUrl);
     return entries.find((e) => {
       if (e.type !== "gate_check_permit") return false;
       if (e.allow !== true) return false;
-      if (e.merchant_or_recipient !== opts.merchant) return false;
-      if (e.resource_url !== opts.resourceUrl) return false;
+      if (resourceKey(e.resource_url!) !== resource) return false;
       if (e.nonce === opts.excludeNonce) return false;
-      if (!e.exact_amount || !e.currency) return false;
-      let micro: bigint;
-      try {
-        micro = amountToMicroUsd(e.exact_amount, e.currency);
-      } catch {
-        return false;
-      }
-      if (micro !== opts.amountMicro) return false;
+      if (amountToMicroUsd(e.exact_amount!, e.currency!) !== opts.amountMicro) return false;
       if (e.permit_hash && resolvedPermits.has(e.permit_hash)) return false;
       return true;
     });
@@ -221,11 +223,57 @@ export class JsonlLedger {
       if (e.type !== "gate_check_permit") continue;
       if (e.allow !== true) continue;
       if (e.timestamp.slice(0, 10) !== day) continue;
-      if (!e.exact_amount || !e.currency) continue;
-      total += amountToMicroUsd(e.exact_amount, e.currency);
+      total += amountToMicroUsd(e.exact_amount!, e.currency!);
     }
     return total;
   }
+}
+
+/**
+ * Whether a parsed line is a record this server could have written. An
+ * allowed payment must carry what the duplicate check and the daily
+ * limit read: a record they cannot read must not count as no payment.
+ */
+function isEntry(value: unknown): value is LedgerEntry {
+  if (typeof value !== "object" || value === null) return false;
+  const e = value as Partial<LedgerEntry>;
+  if (e.type === "gate_record_settlement") return true;
+  if (e.type !== "gate_check_permit" || typeof e.allow !== "boolean") return false;
+  if (!e.allow) return true;
+  const amount = e.currency === "USD" ? /^\d+\.\d{2}$/ : e.currency === "USDC" ? /^\d+\.\d{6}$/ : null;
+  return (
+    amount !== null &&
+    typeof e.exact_amount === "string" &&
+    amount.test(e.exact_amount) &&
+    typeof e.resource_url === "string" &&
+    typeof e.permit_hash === "string" &&
+    typeof e.timestamp === "string" &&
+    Number.isFinite(Date.parse(e.timestamp))
+  );
+}
+
+/**
+ * One spelling for a resource URL, so writing the same address another
+ * way does not make a payment look new. Ignores the letter case of the
+ * host, a default port, a login, a fragment, a trailing slash, needless
+ * percent-encoding and the order of query parameters. Path case and
+ * query values still count. Used only to compare, never to pay.
+ */
+export function resourceKey(url: string): string {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return url;
+  }
+  const path = u.pathname
+    .replace(/%[0-9a-f]{2}/gi, (code) => {
+      const char = String.fromCharCode(parseInt(code.slice(1), 16));
+      return /[A-Za-z0-9\-._~]/.test(char) ? char : code.toUpperCase();
+    })
+    .replace(/\/+$/, "");
+  u.searchParams.sort();
+  return `${u.protocol}//${u.hostname.replace(/\.$/, "")}:${u.port}${path}?${u.searchParams}`;
 }
 
 /**

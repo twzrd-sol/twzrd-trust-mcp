@@ -7,7 +7,7 @@ import {
   MAX_X402_USDC,
   type GateConfig,
 } from "./config.js";
-import { JsonlLedger, LedgerError, amountToMicroUsd } from "./ledger.js";
+import { JsonlLedger, LedgerError, amountToMicroUsd, resourceKey } from "./ledger.js";
 import {
   usdcAssetForNetwork,
   type CheckResult,
@@ -100,9 +100,9 @@ export class Gate {
 
   /**
    * Payment identity for the duplicate-intent block. Deliberately
-   * excludes the nonce, the quote digest/expiry and the buyer_intent
-   * prose: a retry after a lost reply changes all of those, but it
-   * pays the same merchant for the same resource at the same
+   * excludes the nonce, the quote digest/expiry, the buyer_intent
+   * prose and the recipient: a retry after a lost reply can change
+   * all of those, but it pays for the same resource at the same
    * amount — and that is the double-charge to stop.
    */
   static computeDuplicateIntentHash(input: GateCheckPermitInput): string {
@@ -115,9 +115,7 @@ export class Gate {
     } catch {
       // Keep the raw string; the input check will deny it anyway.
     }
-    return sha256Hex(
-      `${input.merchant_or_recipient}\n${input.resource_url}\n${amountKey}`,
-    );
+    return sha256Hex(`${resourceKey(input.resource_url)}\n${amountKey}`);
   }
 
   signPermitHash(permitHash: string): string {
@@ -214,7 +212,7 @@ export class Gate {
     if (typeof input.merchant_or_recipient !== "string" || input.merchant_or_recipient.length === 0) {
       inputErrors.push("merchant_or_recipient is required");
     }
-    if (typeof input.resource_url !== "string" || !input.resource_url.startsWith("https://")) {
+    if (typeof input.resource_url !== "string" || !input.resource_url.startsWith("https://") || !URL.canParse(input.resource_url)) {
       inputErrors.push("resource_url must be an https URL");
     }
     if (typeof input.exact_amount !== "string" || Gate.amountMicro(input.exact_amount, currency) === null) {
@@ -455,8 +453,8 @@ export class Gate {
     } else pass("rail_fallback");
 
     // ---- 15. Duplicate intent (same payment already pending) ----
-    // Scoped to this one payment identity only: other merchants,
-    // resources and amounts are unaffected. The block lifts only
+    // Scoped to this one payment identity only: other resources and
+    // amounts are unaffected. The block lifts only
     // when an outcome is recorded for the first permit (settled /
     // failed / refunded). Expiry does not lift it.
     let duplicateIntentHash: string | null = null;
@@ -469,7 +467,6 @@ export class Gate {
       fail("duplicate_intent", "invalid_input", "exact_amount could not be parsed for duplicate check");
     } else {
       const pending = this.ledger.findPendingDuplicate({
-        merchant: input.merchant_or_recipient,
         resourceUrl: input.resource_url,
         amountMicro: micro,
         excludeNonce: input.nonce,
@@ -479,7 +476,7 @@ export class Gate {
         fail(
           "duplicate_intent",
           "duplicate_intent_pending",
-          `same merchant + resource + amount already allowed in permit ${pending.permit_hash} (decision ${pending.decision_id}) and no outcome is recorded${expired ? "; that permit has expired, but the payment may still have gone through" : ""}. Check the wallet or the seller, then call gate_record_settlement. A timeout or a lost reply is not a failed payment`,
+          `the same resource + amount was already allowed in permit ${pending.permit_hash} (decision ${pending.decision_id}) and no outcome is recorded${expired ? "; that permit has expired, but the payment may still have gone through" : ""}. Check the wallet or the seller, then call gate_record_settlement. A timeout or a lost reply is not a failed payment`,
         );
       } else pass("duplicate_intent");
     }

@@ -161,8 +161,8 @@ export interface LedgerEntry {
   quote_digest?: string;
   permit_hash?: string | null;
   intent_hash?: string;
-  /** Merchant + resource + normalized amount. Excludes nonce, quote
-   *  expiry and buyer_intent prose, all of which change on a retry. */
+  /** Resource + amount, both normalized. Excludes the recipient, nonce,
+   *  quote expiry and buyer_intent, all of which can change on a retry. */
   duplicate_intent_hash?: string;
   expires_at?: string;
   nonce?: string;
