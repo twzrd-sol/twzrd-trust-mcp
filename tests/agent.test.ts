@@ -94,6 +94,14 @@ describe("asking about a seller's payment option, copied unchanged", () => {
     }
   });
 
+  it("does not tell a client that the seller's extra fields are forbidden", async () => {
+    const { client } = await agent();
+    const tool = (await client.listTools()).tools.find((t) => t.name === "gate_check_x402")!;
+    const option = tool.inputSchema.properties!.payment_option as { required: string[]; additionalProperties?: boolean };
+    expect(option.required).toEqual(["scheme", "network", "asset", "payTo", "amount"]);
+    expect(option.additionalProperties).not.toBe(false);
+  });
+
   it("converts millionths without rounding", () => {
     expect(["1", "20000", "1000000", "123456789012345678901"].map(usdcFromMillionths)).toEqual([
       "0.000001", "0.020000", "1.000000", "123456789012345.678901",

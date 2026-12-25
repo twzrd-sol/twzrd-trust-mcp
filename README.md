@@ -178,6 +178,12 @@ These are the fields of `gate_check_permit`. `gate_check_x402` fills them in for
 - For a Stripe token, `max_amount` is in cents and must cover the amount. Recurring
   tokens are refused.
 
+## Changes in 0.2.1
+
+- Uses `zod` 4, because `npm install` warned about version 3. The answers are the same.
+- The tool definition no longer forbids the extra fields of a seller's payment option.
+  The agent is told to copy it unchanged, and those fields are ignored as before.
+
 ## Changes in 0.2.0
 
 **Stop every older gate before you upgrade.** One that is still running on the same
