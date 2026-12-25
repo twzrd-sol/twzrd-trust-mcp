@@ -8,7 +8,7 @@ import { start, startStdio } from "./server.js";
 const args = process.argv.slice(2);
 
 async function releaseCommand(permitHash: string): Promise<void> {
-  if (!atTerminal(process.stdin, process.stdout)) {
+  if (!atTerminal(process)) {
     throw new Error("--release needs a person at a terminal. Run it there yourself.");
   }
   const io = createInterface({ input: process.stdin, output: process.stdout });

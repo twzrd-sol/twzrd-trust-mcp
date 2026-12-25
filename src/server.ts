@@ -25,7 +25,7 @@ function textResult(payload: unknown): {
 function decisionResult(r: GateCheckResult): ReturnType<typeof textResult> {
   const permit = r.permit_receipt;
   const next = permit
-    ? `Allowed. Pay ${permit.exact_amount} ${permit.currency} to ${permit.merchant_or_recipient} once. Then call gate_record_settlement with this permit_hash. If the reply is lost, do not pay again: look for the payment in the wallet.`
+    ? `Allowed. Pay ${permit.exact_amount} ${permit.currency} to ${permit.merchant_or_recipient} once. Then call gate_record_settlement with this permit_hash. If the reply is lost, do not pay again: look in the wallet for a payment made after ${r.timestamp}.`
     : "Not allowed. Do not pay. The reason is under checks.";
   return textResult({ ...r, next });
 }
@@ -35,11 +35,11 @@ const NOT_RECORDED: Record<string, string> = {
   unknown_permit:
     "Not recorded: no allowed payment has this permit_hash. Copy it from the answer that allowed the payment.",
   settlement_amount_mismatch:
-    "Not recorded: the amount or currency is not the allowed one. Copy both from permit_receipt.",
+    "Not recorded: the amount or currency is not what this permit allowed. If they are what the payment shows, it belongs to another permit: check permit_hash. Never change the amount to make it fit. If they were copied wrongly, take both from permit_receipt.",
   settlement_ref_invalid:
-    "Not recorded: that is not a transaction or charge id for this payment. Take the id from the wallet or the seller. Never guess one. If you have none, tell the person what happened and stop.",
+    "Not recorded: that is not a transaction or charge id for this payment. On Base it is 0x and 64 hex digits, on Solana 64 to 88 letters and digits, for Stripe one word such as pi_123, without # or /. Take it from the wallet or the seller. Never guess one. If you have none, tell the person what happened and stop.",
   settlement_ref_reused:
-    "Not recorded: that id was already given for another payment. Look for this payment's own id in the wallet. If there is none, tell the person what happened and stop.",
+    "Not recorded: that id was already given for another payment, or with another payment's amount. Look for this payment's own id in the wallet. If there is none, tell the person what happened and stop.",
 };
 
 function outcomeResult(
@@ -60,7 +60,7 @@ function outcomeResult(
       r.blocked_by === r.permit_hash
         ? "The same payment stays blocked, because this one may have gone through."
         : `The same payment stays blocked, because another one for it, permit ${r.blocked_by}, may have gone through.`,
-      `Do not pay again. Ask the person to look in the wallet. If it did not go through, only they can lift this, in a terminal: ${releaseCommand(ledgerPath, r.blocked_by)}`,
+      `Do not pay again. Ask the person to look in the wallet for a payment made after ${r.blocked_since}: an older one is another purchase. If there is none, only they can lift this, in a terminal: ${releaseCommand(ledgerPath, r.blocked_by)}`,
     );
   } else if (r.still_blocked === false) {
     if (r.recorded && status === "settled") {
@@ -188,10 +188,10 @@ export function createMcpServer(config: GateConfig, gate: Gate): McpServer {
 
   server.tool(
     "gate_record_settlement",
-    "Record what happened to an allowed payment. Record settled with the transaction id from the wallet or the seller: that frees the same purchase for another time. Never guess an id. A timeout or a lost reply tells you nothing: look in the wallet, and if you cannot, tell the person. failed and refunded are kept as a note, and only a person can then lift the block.",
+    "Record what happened to an allowed payment. Record settled with the transaction id from the wallet or the seller: that frees the same purchase for another time. It must be a payment made after the permit was allowed: an older one is another purchase. Never guess an id. A timeout or a lost reply tells you nothing: look in the wallet, and if you cannot, tell the person. failed and refunded are kept as a note, and only a person can then lift the block.",
     {
       permit_hash: z.string().describe("From the answer that allowed the payment"),
-      settlement_ref: z.string().describe("settled: the transaction or charge id. Otherwise: what you know and how"),
+      settlement_ref: z.string().describe("settled: only the transaction id. For Stripe use the pi_ id if there is one, so that a payment always has the same id. Otherwise: what you know and how, naming no other payment's id"),
       status: z.enum(["settled", "failed", "refunded"]),
       settled_amount: z.string().describe("Exactly as in permit_receipt.exact_amount"),
       settled_currency: z.enum(["USD", "USDC"]),

@@ -54,8 +54,9 @@ export function releaseCommand(ledgerPath: string, permitHash: string): string {
 function looksLikeRef(ref: string, permit: LedgerEntry): boolean {
   // Stripe ids and order numbers are one word with a digit in it.
   if (permit.rail !== "usdc_x402") return /^(?=.*\d)[A-Za-z0-9_-]+$/.test(ref);
+  // The hashes the gate itself gave out have the same shape as a Base id.
   return permit.network === "eip155:8453"
-    ? /^0x[0-9a-fA-F]{64}$/.test(ref)
+    ? /^0x[0-9a-fA-F]{64}$/.test(ref) && !Object.values(permit).includes(ref.slice(2).toLowerCase())
     : /^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(ref);
 }
 
@@ -505,7 +506,7 @@ export class Gate {
         fail(
           "duplicate_intent",
           "duplicate_intent_pending",
-          `the same resource + amount was already allowed in permit ${pending.permit_hash} (decision ${pending.decision_id}) and it is not known what happened to it${expired ? "; that permit has expired, but the payment may still have gone through" : ""}. Look for it in the wallet. If it went through, call gate_record_settlement with its transaction id. If it did not, only a person can lift this: ${releaseCommand(this.ledger.path, pending.permit_hash!)}`,
+          `the same resource + amount was already allowed at ${pending.timestamp} in permit ${pending.permit_hash} (decision ${pending.decision_id}) and it is not known what happened to it${expired ? "; that permit has expired, but the payment may still have gone through" : ""}. Look in the wallet for ${pending.exact_amount} ${pending.currency} to ${pending.merchant_or_recipient}, sent after that time: an older payment is another purchase. If it is there, call gate_record_settlement with its transaction id. If it is not, only a person can lift this: ${releaseCommand(this.ledger.path, pending.permit_hash!)}`,
         );
       } else pass("duplicate_intent");
     }
@@ -622,6 +623,7 @@ export class Gate {
         recorded: false,
         still_blocked: true,
         blocked_by: null,
+        blocked_since: null,
         deny_reasons: [err instanceof LedgerError ? err.code : "ledger_unreadable"],
         permit_hash: input.permit_hash,
         mode: this.config.mode,
@@ -644,20 +646,19 @@ export class Gate {
       denyReasons.push("settlement_amount_mismatch");
     } else if (input.status === "settled") {
       if (!looksLikeRef(ref, permit)) denyReasons.push("settlement_ref_invalid");
-      else if (this.ledger.refUsedElsewhere(ref, input.permit_hash)) denyReasons.push("settlement_ref_reused");
+      else if (this.ledger.refUsedElsewhere(ref, permit)) denyReasons.push("settlement_ref_reused");
     }
 
     // An agent's "failed" or "refunded" is kept as a note. It lifts nothing.
     // Another payment for the same purchase can also be open, so ask the
     // same question the next check will ask.
-    const blockedBy = permit
-      ? (this.ledger.findPendingDuplicate({
+    const blocking = permit
+      ? this.ledger.findPendingDuplicate({
           resourceUrl: permit.resource_url!,
           amountMicro: amountToMicroUsd(permit.exact_amount!, permit.currency!),
           resolvedNow: input.status === "settled" && denyReasons.length === 0 ? input.permit_hash : undefined,
-        })?.permit_hash ?? null)
-      : null;
-    const stillBlocked = permit ? blockedBy !== null : null;
+        })
+      : undefined;
 
     const entry: LedgerEntry = {
       decision_id: decisionId,
@@ -686,8 +687,9 @@ export class Gate {
       decision_id: decisionId,
       timestamp,
       recorded: denyReasons.length === 0,
-      still_blocked: written ? stillBlocked : true,
-      blocked_by: written ? blockedBy : null,
+      still_blocked: !written || (permit ? blocking !== undefined : null),
+      blocked_by: (written && blocking?.permit_hash) || null,
+      blocked_since: (written && blocking?.timestamp) || null,
       deny_reasons: denyReasons,
       permit_hash: input.permit_hash,
       mode: this.config.mode,

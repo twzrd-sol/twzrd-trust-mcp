@@ -12,8 +12,8 @@ import { amountToMicroUsd, type JsonlLedger } from "./ledger.js";
 export const RELEASE_WORDS = "allow again";
 
 /** A person can only answer if both ends are a terminal. A pipe on either side means a program. */
-export function atTerminal(input: { isTTY?: boolean }, output: { isTTY?: boolean }): boolean {
-  return input.isTTY === true && output.isTTY === true;
+export function atTerminal(p: { stdin: { isTTY?: boolean }; stdout: { isTTY?: boolean } }): boolean {
+  return p.stdin.isTTY === true && p.stdout.isTTY === true;
 }
 
 /** These strings come from an agent or a seller. Keep them from moving the cursor or hiding text. */
@@ -50,7 +50,8 @@ export async function release(
       `Until:    ${plain(permit.expires_at)}`,
       "",
       ...(running ? ["This permit has not ended. The agent may still be about to pay. Stop it, or wait.", ""] : []),
-      "Look in the wallet, or ask the seller, before you answer.",
+      "Look in the wallet, or ask the seller, before you answer. A payment made",
+      "before the time it was allowed is another one.",
       "If this payment went through, allowing it again can charge you twice.",
       `Type "${RELEASE_WORDS}" to lift the block, or press Enter to keep it: `,
     ].join("\n"),

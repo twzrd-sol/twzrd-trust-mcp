@@ -83,7 +83,9 @@ Two things lift the block:
 
 - **The payment went through.** The agent records `settled` with the transaction id
   from the wallet or the seller. For x402 it must look like one from that network. An
-  id already given for another payment is refused, even if it was only in a note.
+  id already given for another payment is refused, even if it was only in a note. The
+  refusal says when the payment was allowed: an older one in the wallet is another
+  purchase.
 - **You checked, and it did not.** Run the command from the refusal in a terminal. It
   shows the payment and asks you to type `allow again`. If the permit has not ended,
   stop the agent first: it may still be about to pay.
@@ -141,8 +143,10 @@ disk. Deleting it forgets every payment.
   refunded.
 - After `settled` is recorded, the same purchase is allowed again. The gate cannot
   tell a second purchase from an agent that forgot the first.
-- The gate does not look up a transaction id, so an agent that invents a well-formed
-  one gets past it. For Stripe it accepts any single word with a digit in it.
+- The gate does not look up a transaction id or when it was paid. An invented one with
+  the right form gets past it. So does the id of an older payment that the gate has
+  not seen, and the second id Stripe gives the same payment (`pi_` and `ch_`). For
+  Stripe it accepts any single word with a digit in it.
 - `approval` and `confirmation_ref` are taken on trust. The gate does not check that a
   person agreed.
 - An agent that can run any command or edit the record file can lift a block itself.

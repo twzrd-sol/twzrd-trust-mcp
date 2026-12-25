@@ -221,6 +221,9 @@ describe("the id of an earlier payment", () => {
     ["was noted as refunded", "refunded", TX, "0.020000"],
     ["was noted as failed", "failed", TX.toUpperCase().replace("0X", "0x"), "0.020000"],
     ["is inside a longer note", "failed", `wallet shows ${TX}, no reply`, "0.020000"],
+    ["is joined to a word in a note", "failed", `txhash_${TX}`, "0.020000"],
+    ["is in a link in a note", "failed", `https://basescan.org/tx/${TX}`, "0.020000"],
+    ["is noted without the 0x", "failed", TX.slice(2), "0.020000"],
     ["was sent with the wrong amount", "settled", TX, "0.030000"],
     ["was sent with other words", "settled", `tx ${TX}`, "0.020000"],
   ])("does not settle the next one when it %s", async (_name, status, ref, amount) => {
@@ -250,6 +253,53 @@ describe("the id of an earlier payment", () => {
     expect((await outcome(second.permit_hash, "settled", TX)).deny_reasons).toEqual(["settlement_ref_reused"]);
   });
 
+  it("does not settle the next one on Solana either, when joined to a word in a note", async () => {
+    const { call, outcome, ledger } = await agent();
+    const [ask, id] = [buy({ payment_option: onSolana }), "5".repeat(88)];
+    const first = await call("gate_check_x402", ask);
+    await outcome(first.permit_hash, "failed", `sig_${id}`);
+    await release(ledger, first.permit_hash, async () => "allow again");
+    const second = await call("gate_check_x402", ask);
+    expect((await outcome(second.permit_hash, "settled", id)).deny_reasons).toEqual(["settlement_ref_reused"]);
+  });
+
+  it("goes to the payment whose amount it had, not to the permit named by mistake", async () => {
+    const { call, outcome } = await agent();
+    const unknown = await call("gate_check_x402", buy());
+    const paid = await call("gate_check_x402", buy({ resource_url: "https://seller.example/other", payment_option: { ...onBase, amount: "50000" } }));
+    // The agent has the id of the second payment and names the first permit.
+    const mixed = await outcome(unknown.permit_hash, "settled", TX, "0.050000");
+    expect(mixed.deny_reasons).toEqual(["settlement_amount_mismatch"]);
+    expect(mixed.next).toContain("it belongs to another permit: check permit_hash. Never change the amount to make it fit.");
+    // Changing the amount to fit does not work.
+    expect(await outcome(unknown.permit_hash, "settled", TX)).toMatchObject({
+      recorded: false, still_blocked: true, deny_reasons: ["settlement_ref_reused"],
+    });
+    expect((await call("gate_check_x402", buy())).allow).toBe(false);
+    // Naming the right permit does.
+    expect(await outcome(paid.permit_hash, "settled", TX, "0.050000")).toMatchObject({ recorded: true, still_blocked: false });
+  });
+
+  it("still settles its own payment after the amount was copied wrongly", async () => {
+    const { call, outcome } = await agent();
+    const first = await call("gate_check_x402", buy());
+    expect((await outcome(first.permit_hash, "settled", TX, "0.02")).recorded).toBe(false);
+    expect((await outcome(first.permit_hash, "settled", TX)).recorded).toBe(true);
+  });
+
+  it("is not one of the hashes the gate gave out", async () => {
+    const { call, outcome } = await agent();
+    const answer = await call("gate_check_x402", buy());
+    const { permit_hash } = answer;
+    const hashes: string[] = JSON.stringify(answer).match(/\b[0-9a-f]{64}\b/g)!;
+    expect(hashes).toContain(permit_hash);
+    for (const hash of hashes) {
+      for (const ref of [`0x${hash}`, `0x${hash.toUpperCase()}`]) {
+        expect((await outcome(permit_hash, "settled", ref)).deny_reasons).toEqual(["settlement_ref_invalid"]);
+      }
+    }
+  });
+
   it("still settles its own payment after a mistyped permit or a refused reuse", async () => {
     const { call, outcome } = await agent();
     const first = await call("gate_check_x402", buy());
@@ -261,6 +311,26 @@ describe("the id of an earlier payment", () => {
   });
 });
 
+describe("which payment to look for in the wallet", () => {
+  it("is named by time, amount and seller wherever the agent is sent there", async () => {
+    const { call, outcome, ledger } = await agent();
+    const first = await call("gate_check_x402", buy());
+    const since = ledger.findPermit(first.permit_hash)!.timestamp;
+    expect(first.next).toContain(`look in the wallet for a payment made after ${since}`);
+    const { detail } = (await call("gate_check_x402", buy())).checks.duplicate_intent;
+    for (const part of [`allowed at ${since}`, `0.020000 USDC to ${BASE_SELLER}, sent after that time`, "an older payment is another purchase"]) {
+      expect(detail).toContain(part);
+    }
+    const noted = await outcome(first.permit_hash, "failed", "timeout");
+    expect(noted.blocked_since).toBe(since);
+    expect(noted.next).toContain(`a payment made after ${since}: an older one is another purchase`);
+    let shown = "";
+    await release(ledger, first.permit_hash, async (q) => ((shown = q), ""));
+    expect(shown).toContain(`Allowed:  ${since}`);
+    expect(shown).toContain("before the time it was allowed is another one.");
+  });
+});
+
 describe("what the agent is told after recording an outcome", () => {
   const STOP = "Do not pay again.";
   const AGAIN = "Paying again is a second purchase and needs the person's agreement.";
@@ -268,13 +338,13 @@ describe("what the agent is told after recording an outcome", () => {
   it("names what was wrong, and says blocked only when it is", async () => {
     const { call, outcome, path } = await agent();
     const unknown = await outcome("0".repeat(64), "settled", TX);
-    expect(unknown).toMatchObject({ recorded: false, still_blocked: null, blocked_by: null });
+    expect(unknown).toMatchObject({ recorded: false, still_blocked: null, blocked_by: null, blocked_since: null });
     expect(unknown.next).toMatch(/^Not recorded: no allowed payment has this permit_hash\./);
     expect(unknown.next).not.toContain("blocked");
 
     const { permit_hash } = await call("gate_check_x402", buy());
     for (const [ref, amount, says] of [
-      [TX, "0.030000", "the amount or currency is not the allowed one"],
+      [TX, "0.030000", "the amount or currency is not what this permit allowed"],
       ["timeout", "0.020000", "that is not a transaction or charge id"],
     ] as const) {
       const r = await outcome(permit_hash, "settled", ref, amount);
@@ -411,7 +481,8 @@ describe("a person lifts the block", () => {
 
   it("needs a terminal on both sides", () => {
     const [yes, no] = [{ isTTY: true }, {}];
-    expect([atTerminal(yes, yes), atTerminal(yes, no), atTerminal(no, yes), atTerminal(no, no)]).toEqual([true, false, false, false]);
+    const at = (stdin: object, stdout: object) => atTerminal({ stdin, stdout });
+    expect([at(yes, yes), at(yes, no), at(no, yes), at(no, no)]).toEqual([true, false, false, false]);
   });
 
   it("shows no control characters from the agent or the seller", async () => {
@@ -465,7 +536,11 @@ describe("the command", () => {
     for (const path of ["ledger.jsonl", "./data/ledger.jsonl", "~/ledger.jsonl"]) {
       expect(() => loadConfig({ GATE_LEDGER_PATH: path })).toThrow("must be a full path");
     }
-  });
+    const r = run(["--stdio"], { GATE_LEDGER_PATH: "./ledger.jsonl" });
+    expect(r.status).toBe(1);
+    // One line, not a stack trace.
+    expect(r.stderr.trim()).toMatch(/^GATE_LEDGER_PATH must be a full path[^\n]*$/);
+  }, 20_000);
 
   it("does not lift a block for a program that pipes in the words", async () => {
     const { call, path } = await agent();

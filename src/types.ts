@@ -146,6 +146,8 @@ export interface SettlementResult {
   still_blocked: boolean | null;
   /** The permit whose unknown outcome blocks it: this one, or another for the same purchase. */
   blocked_by: string | null;
+  /** When that permit was allowed. A payment made before then is another one. */
+  blocked_since: string | null;
   deny_reasons: string[];
   permit_hash: string;
   mode: string;

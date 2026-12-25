@@ -112,8 +112,3 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GateConfig {
 
   return config;
 }
-
-export const defaultConfig: GateConfig = loadConfig({
-  ...process.env,
-  GATE_MODE: process.env.GATE_MODE ?? "mock",
-} as NodeJS.ProcessEnv);

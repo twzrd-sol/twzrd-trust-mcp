@@ -166,14 +166,22 @@ export class JsonlLedger {
    * later one. An attempt that named no payment does not count, and
    * neither does one refused here, because the id belongs to the first.
    */
-  refUsedElsewhere(ref: string, permitHash: string): boolean {
-    return this.readAll().some(
-      (e) =>
-        e.type === "gate_record_settlement" &&
-        e.permit_hash !== permitHash &&
-        !e.deny_reasons?.some((r) => r === "unknown_permit" || r === "settlement_ref_reused") &&
-        mentions(String(e.settlement_ref ?? ""), ref),
-    );
+  refUsedElsewhere(ref: string, permit: LedgerEntry): boolean {
+    const all = this.readAll();
+    const paid = (e: LedgerEntry, p: LedgerEntry): boolean =>
+      p.allow === true && e.settled_amount === p.exact_amount && e.settled_currency === p.currency;
+    return all.some((e) => {
+      if (e.type !== "gate_record_settlement" || !mentions(String(e.settlement_ref ?? ""), ref)) return false;
+      if (e.deny_reasons?.some((r) => r === "unknown_permit" || r === "settlement_ref_reused")) return false;
+      // Sent with the amount of another payment, it is that payment's id
+      // under a mistaken permit hash. Correcting the amount to fit must
+      // not make it settle this one.
+      if (e.deny_reasons?.includes("settlement_amount_mismatch")) {
+        if (paid(e, permit)) return false;
+        if (all.some((p) => paid(e, p))) return true;
+      }
+      return e.permit_hash !== permit.permit_hash;
+    });
   }
 
   /**
@@ -250,15 +258,16 @@ function resolves(e: LedgerEntry): boolean {
 }
 
 /**
- * Whether the text contains the id as a whole word. A Base transaction
- * id is hex, so its letter case carries no meaning. In other ids it does.
+ * Whether the text contains the id. A transaction id is long enough to be
+ * found in any text, and on Base it is hex, so neither its letter case nor
+ * the 0x matters. A short card id only counts as a whole word.
  */
 function mentions(text: string, id: string): boolean {
-  const fold = (s: string): string => (id.startsWith("0x") ? s.toLowerCase() : s);
-  const [hay, needle] = [fold(text), fold(id)];
+  if (/^0x[0-9a-fA-F]{64}$/.test(id)) return text.toLowerCase().includes(id.slice(2).toLowerCase());
+  if (id.length >= 64) return text.includes(id);
   const joins = (char: string | undefined): boolean => char !== undefined && /\w/.test(char);
-  for (let i = hay.indexOf(needle); i !== -1; i = hay.indexOf(needle, i + 1)) {
-    if (!joins(hay[i - 1]) && !joins(hay[i + needle.length])) return true;
+  for (let i = text.indexOf(id); i !== -1; i = text.indexOf(id, i + 1)) {
+    if (!joins(text[i - 1]) && !joins(text[i + id.length])) return true;
   }
   return false;
 }
