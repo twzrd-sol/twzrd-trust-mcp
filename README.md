@@ -154,8 +154,9 @@ disk. Deleting it forgets every payment.
   the same payment (`pi_` and `ch_`). For Stripe it accepts any single word with a
   digit in it.
 - The date of a payment is what the agent says. A date the gate cannot read is ignored.
-  One without a time zone passes if it is up to 12 hours too old, and a day alone passes
-  until 12 hours after that day ends. If this computer's clock is more than 5 minutes
+  One without a time zone is read as UTC with 12 hours to spare, so it can pass when it
+  is up to 26 hours too old. A day alone passes until 12 hours after that day ends in
+  UTC. If this computer's clock is more than 5 minutes
   fast, the date of a real payment can be refused.
 - `approval` and `confirmation_ref` are taken on trust. The gate does not check that a
   person agreed.
@@ -186,8 +187,8 @@ These are the fields of `gate_check_permit`. `gate_check_x402` fills them in for
 
 ## Changes in 0.2.2
 
-- `settled_at` is now checked and written down. An id with a date clearly before its permit is
-  refused with `settlement_before_permit`. Before, the date was dropped.
+- `settled_at` is now checked and written down. An id with a date clearly before its
+  permit is refused with `settlement_before_permit`. Before, the date was dropped.
 
 ## Changes in 0.2.1
 
