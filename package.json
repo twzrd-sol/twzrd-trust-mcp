@@ -6,6 +6,7 @@
   "bin": {
     "twzrd-trust-mcp": "dist/src/cli.js"
   },
+  "license": "MIT",
   "files": [
     "dist/src",
     "README.md"
