@@ -139,6 +139,8 @@ disk. Deleting it forgets every payment.
   paying, switching to it changes the price.
 - Two sellers that use the same resource address and price block each other until the
   gate knows what happened to the first payment.
+- Two purchases from the same seller at the same price look alike in a wallet. While
+  both are open, an agent that gives the id of one for the other frees the wrong one.
 - An allowed payment counts toward the daily limit even if it later failed or was
   refunded.
 - After `settled` is recorded, the same purchase is allowed again. The gate cannot

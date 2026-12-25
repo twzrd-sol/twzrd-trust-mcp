@@ -54,9 +54,8 @@ export function releaseCommand(ledgerPath: string, permitHash: string): string {
 function looksLikeRef(ref: string, permit: LedgerEntry): boolean {
   // Stripe ids and order numbers are one word with a digit in it.
   if (permit.rail !== "usdc_x402") return /^(?=.*\d)[A-Za-z0-9_-]+$/.test(ref);
-  // The hashes the gate itself gave out have the same shape as a Base id.
   return permit.network === "eip155:8453"
-    ? /^0x[0-9a-fA-F]{64}$/.test(ref) && !Object.values(permit).includes(ref.slice(2).toLowerCase())
+    ? /^0x[0-9a-fA-F]{64}$/.test(ref)
     : /^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(ref);
 }
 
@@ -506,7 +505,7 @@ export class Gate {
         fail(
           "duplicate_intent",
           "duplicate_intent_pending",
-          `the same resource + amount was already allowed at ${pending.timestamp} in permit ${pending.permit_hash} (decision ${pending.decision_id}) and it is not known what happened to it${expired ? "; that permit has expired, but the payment may still have gone through" : ""}. Look in the wallet for ${pending.exact_amount} ${pending.currency} to ${pending.merchant_or_recipient}, sent after that time: an older payment is another purchase. If it is there, call gate_record_settlement with its transaction id. If it is not, only a person can lift this: ${releaseCommand(this.ledger.path, pending.permit_hash!)}`,
+          `the same resource + amount was already allowed at ${pending.timestamp} in permit ${pending.permit_hash} (decision ${pending.decision_id}) and it is not known what happened to it${expired ? "; that permit has expired, but the payment may still have gone through" : ""}. Look in the wallet for ${pending.exact_amount} ${pending.currency} to ${pending.merchant_or_recipient}, sent after that time: an older payment is another purchase. Make sure it is not for something else from the same seller at the same price. If it is there, call gate_record_settlement with its transaction id. If it is not, only a person can lift this: ${releaseCommand(this.ledger.path, pending.permit_hash!)}`,
         );
       } else pass("duplicate_intent");
     }
@@ -645,7 +644,9 @@ export class Gate {
     ) {
       denyReasons.push("settlement_amount_mismatch");
     } else if (input.status === "settled") {
-      if (!looksLikeRef(ref, permit)) denyReasons.push("settlement_ref_invalid");
+      if (!looksLikeRef(ref, permit) || (ref.startsWith("0x") && this.ledger.isOwnHash(ref.slice(2).toLowerCase()))) {
+        denyReasons.push("settlement_ref_invalid");
+      }
       else if (this.ledger.refUsedElsewhere(ref, permit)) denyReasons.push("settlement_ref_reused");
     }
 

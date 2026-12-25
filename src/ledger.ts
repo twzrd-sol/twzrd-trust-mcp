@@ -168,20 +168,28 @@ export class JsonlLedger {
    */
   refUsedElsewhere(ref: string, permit: LedgerEntry): boolean {
     const all = this.readAll();
-    const paid = (e: LedgerEntry, p: LedgerEntry): boolean =>
-      p.allow === true && e.settled_amount === p.exact_amount && e.settled_currency === p.currency;
-    return all.some((e) => {
+    const allowedAt = all.findIndex((e) => e.allow === true && e.permit_hash === permit.permit_hash);
+    const settled = (p: LedgerEntry): boolean =>
+      all.some((e) => e.permit_hash === p.permit_hash && resolves(e) && !e.released_by_person);
+    return all.some((e, i) => {
       if (e.type !== "gate_record_settlement" || !mentions(String(e.settlement_ref ?? ""), ref)) return false;
+      // A payment has no id before it is allowed.
+      if (i < allowedAt) return true;
       if (e.deny_reasons?.some((r) => r === "unknown_permit" || r === "settlement_ref_reused")) return false;
-      // Sent with the amount of another payment, it is that payment's id
-      // under a mistaken permit hash. Correcting the amount to fit must
+      // Sent with the amount of another open payment, it is that payment's
+      // id under a mistaken permit hash. Correcting the amount to fit must
       // not make it settle this one.
       if (e.deny_reasons?.includes("settlement_amount_mismatch")) {
-        if (paid(e, permit)) return false;
-        if (all.some((p) => paid(e, p))) return true;
+        if (e.settled_amount === permit.exact_amount) return false;
+        if (all.some((p) => p.allow === true && p.exact_amount === e.settled_amount && !settled(p))) return true;
       }
       return e.permit_hash !== permit.permit_hash;
     });
+  }
+
+  /** Whether the gate made this hash itself. It has the same shape as a transaction id on Base. */
+  isOwnHash(hash: string): boolean {
+    return this.readAll().some((e) => e.type === "gate_check_permit" && Object.values(e).includes(hash));
   }
 
   /**
