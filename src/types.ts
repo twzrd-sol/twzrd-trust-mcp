@@ -105,6 +105,8 @@ export type DenyReason =
   | "ledger_unreadable"
   | "ledger_locked"
   | "unknown_permit"
+  | "settlement_ref_invalid"
+  | "settlement_ref_reused"
   | "settlement_amount_mismatch";
 
 export interface CheckResult {
@@ -140,6 +142,8 @@ export interface SettlementResult {
   decision_id: string;
   timestamp: string;
   recorded: boolean;
+  /** Whether the same payment is still refused after this call. */
+  still_blocked: boolean;
   deny_reasons: string[];
   permit_hash: string;
   mode: string;
@@ -172,6 +176,8 @@ export interface LedgerEntry {
   settlement_status?: string;
   settled_amount?: string;
   settled_currency?: Currency;
+  /** Written only by the --release command, never by a tool call. */
+  released_by_person?: boolean;
   mode: string;
   source: string;
 }

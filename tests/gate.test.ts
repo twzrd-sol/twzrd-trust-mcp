@@ -626,7 +626,7 @@ describe("duplicate-intent block — double-charge guard", () => {
     expect(afterResolve.allow).toBe(true);
   });
 
-  it("lifts after a failed settlement is recorded (payment never went through)", () => {
+  it("stays when an agent says the payment failed, because it may not have looked", () => {
     const gate = new Gate(testConfig());
     const first = gate.checkPermit(openRouterAttempt());
     expect(first.allow).toBe(true);
@@ -637,9 +637,9 @@ describe("duplicate-intent block — double-charge guard", () => {
         status: "failed",
         settled_amount: "10.00",
         settled_currency: "USD",
-      }).recorded,
-    ).toBe(true);
-    expect(gate.checkPermit(openRouterAttempt()).allow).toBe(true);
+      }),
+    ).toMatchObject({ recorded: true, still_blocked: true });
+    expect(gate.checkPermit(openRouterAttempt()).deny_reasons).toEqual(["duplicate_intent_pending"]);
   });
 
   it("a denied settlement attempt does not lift the block", () => {
@@ -690,12 +690,12 @@ describe("duplicate-intent block — double-charge guard", () => {
     expect(
       gate.recordSettlement({
         permit_hash: "a".repeat(64),
-        settlement_ref: "checked-wallet-no-transfer",
-        status: "failed",
+        settlement_ref: "pi_found_in_the_dashboard",
+        status: "settled",
         settled_amount: "10.00",
         settled_currency: "USD",
-      }).recorded,
-    ).toBe(true);
+      }),
+    ).toMatchObject({ recorded: true, still_blocked: false });
     expect(gate.checkPermit(openRouterAttempt()).allow).toBe(true);
   });
 

@@ -154,24 +154,25 @@ export class JsonlLedger {
     });
   }
 
-  /**
-   * True when a settlement was successfully recorded for this
-   * permit. Denied settlement attempts are also appended (for
-   * audit) but carry deny_reasons, so they never resolve a permit.
-   */
-  hasResolvingSettlement(permitHash: string | null | undefined): boolean {
-    if (!permitHash) return false;
+  /** Whether the outcome of this permit is known. See `resolves`. */
+  isResolved(permitHash: string): boolean {
+    return this.readAll().some((e) => e.permit_hash === permitHash && resolves(e));
+  }
+
+  /** Whether this transaction or charge id was already recorded for another payment. */
+  refUsedElsewhere(ref: string, permitHash: string): boolean {
     return this.readAll().some(
       (e) =>
-        e.type === "gate_record_settlement" &&
-        e.permit_hash === permitHash &&
-        (!e.deny_reasons || e.deny_reasons.length === 0),
+        e.permit_hash !== permitHash &&
+        resolves(e) &&
+        !e.released_by_person &&
+        sameRef(e.settlement_ref ?? "", ref),
     );
   }
 
   /**
    * An earlier ALLOW for the same payment identity (resource +
-   * amount, both normalized) whose outcome is not recorded.
+   * amount, both normalized) whose outcome is not known.
    * The recipient is left out on purpose: a seller has a different
    * address on each network and another id for cards, so a retry that
    * switches between them would otherwise look like a new payment.
@@ -192,12 +193,7 @@ export class JsonlLedger {
     const entries = this.readAll();
     const resolvedPermits = new Set(
       entries
-        .filter(
-          (e) =>
-            e.type === "gate_record_settlement" &&
-            e.permit_hash &&
-            (!e.deny_reasons || e.deny_reasons.length === 0),
-        )
+        .filter((e) => e.permit_hash && resolves(e))
         .map((e) => e.permit_hash as string),
     );
     const resource = resourceKey(opts.resourceUrl);
@@ -227,6 +223,26 @@ export class JsonlLedger {
     }
     return total;
   }
+}
+
+/**
+ * Whether a record settles what happened to a payment, so that the same
+ * payment may be allowed again. "settled" does. "failed" and "refunded"
+ * do only when a person said so: after a lost reply an agent tends to
+ * record "failed" without looking, and then pays a second time.
+ * Refused attempts are kept for audit and never count.
+ */
+function resolves(e: LedgerEntry): boolean {
+  return (
+    e.type === "gate_record_settlement" &&
+    (!e.deny_reasons || e.deny_reasons.length === 0) &&
+    (e.settlement_status === "settled" || e.released_by_person === true)
+  );
+}
+
+/** A Base transaction id is hex, so letter case carries no meaning. In every other id it does. */
+function sameRef(a: string, b: string): boolean {
+  return a === b || (a.startsWith("0x") && a.toLowerCase() === b.toLowerCase());
 }
 
 /**

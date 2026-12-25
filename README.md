@@ -8,42 +8,92 @@ It runs on your computer and never pays, holds a wallet key or contacts a seller
 It answers yes or no, and your agent has to respect the answer. An agent that can
 use the wallet without asking can still pay twice.
 
-## Start it
+## Set it up
 
-Needs Node 22.9 or newer.
+Needs Node 22.9 or newer. In Claude Code, with the address or id of a seller you
+trust:
 
 ```sh
-GATE_ALLOWLIST=acct_your_seller npx twzrd-trust-mcp
+claude mcp add payment-gate -e GATE_ALLOWLIST=0xYourSeller -- npx -y twzrd-trust-mcp --stdio
 ```
 
-It listens on `http://127.0.0.1:3003/mcp`. Add that address to your agent as a
-Streamable HTTP MCP server. With no `GATE_ALLOWLIST`, every payment is refused.
+For any other agent that starts MCP servers itself:
 
-## The three tools
+```json
+{
+  "mcpServers": {
+    "payment-gate": {
+      "command": "npx",
+      "args": ["-y", "twzrd-trust-mcp", "--stdio"],
+      "env": { "GATE_ALLOWLIST": "0xYourSeller" }
+    }
+  }
+}
+```
+
+Separate several sellers with commas. With no `GATE_ALLOWLIST`, every payment is
+refused. Then tell your agent, for example in `CLAUDE.md` or `AGENTS.md`: "Before you
+pay for anything, ask payment-gate. If it says no, do not pay."
+
+To run it as a server instead, start `npx twzrd-trust-mcp` and connect to
+`http://127.0.0.1:3003/mcp` over Streamable HTTP.
+
+## The tools
 
 | Tool | What it does |
 |---|---|
-| `gate_check_permit` | Checks one payment and answers allow or deny. Call it before paying |
+| `gate_check_x402` | Asks about a seller that answered `402 Payment Required` |
+| `gate_check_permit` | Asks about a Stripe card or shared payment token |
 | `gate_record_settlement` | Records what happened: `settled`, `failed` or `refunded` |
 | `gate_status` | Shows limits, today's spending and where the record is kept |
 
-Call `gate_check_permit`, pay only if `allow` is true, then call
-`gate_record_settlement`.
+For x402 the agent copies one entry of the seller's `accepts` list as it is:
+
+```json
+{
+  "buying": "one weather report",
+  "resource_url": "https://seller.example/weather",
+  "payment_option": {
+    "scheme": "exact",
+    "network": "eip155:8453",
+    "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    "payTo": "0xYourSeller",
+    "amount": "20000"
+  },
+  "approval": "yes, buy it"
+}
+```
+
+`approval` is what you said. Without it the answer is no. If `allow` is true, the
+agent pays once and records `settled` with the transaction id.
 
 ## How it stops a second payment
 
 Once a payment is allowed, another one for the same resource and amount is refused
-with `duplicate_intent_pending` until an outcome is recorded. A new nonce, a new quote
-or different wording does not get past this. Neither does waiting for the first permit
-to expire, or switching to a card, another network or another seller address.
+with `duplicate_intent_pending` until it is known what happened to the first. A new
+nonce, a new quote or different wording does not get past this. Neither does waiting
+for the first permit to expire, or switching to a card, another network or another
+seller address.
 
 Small differences in how the resource address is written do not matter either: letter
 case in the host name, `:443`, a `#` part, a slash at the end or the order of the query
 parameters.
 
-If the reply is lost, look in the wallet or ask the seller first. Then record what
-you found. **A timeout is not a failed payment.** Recording `failed` allows the
-payment again, and the gate cannot check whether you are right.
+Two things lift the block:
+
+- **The payment went through.** The agent records `settled` with the transaction id
+  from the wallet or the seller. For x402 it must look like one from that network. An
+  id already used for another payment is refused.
+- **You checked, and it did not.** Run the command from the refusal in a terminal. It
+  shows the payment and asks you to type `allow again`:
+
+  ```sh
+  npx twzrd-trust-mcp --release PERMIT_HASH
+  ```
+
+An agent can record `failed` or `refunded`, but only as a note. **A timeout is not a
+failed payment**, and in our tests an agent that lost the reply often recorded `failed`
+without looking, then paid again.
 
 The answer is also no when:
 
@@ -90,10 +140,17 @@ disk. Deleting it forgets every payment.
   refunded.
 - After `settled` is recorded, the same purchase is allowed again. The gate cannot
   tell a second purchase from an agent that forgot the first.
-- `confirmation_ref` is taken on trust. The gate does not check that a person agreed.
+- The gate does not look up a transaction id, so an agent that invents a well-formed
+  one gets past it. For Stripe it accepts any text as the charge id.
+- `approval` and `confirmation_ref` are taken on trust. The gate does not check that a
+  person agreed.
+- An agent that can run any command or edit the record file can lift a block itself.
 - Permits are signed with a key made when the server starts and lost when it stops.
   Use them to match a permit to this run, not as lasting proof.
-- It has been tested with made-up payments only.
+- No real payment has been made through it yet. It has been tested on 1,388 real
+  quotes from 244 sellers in Coinbase's public x402 list (December 2026), without
+  paying: 1,347 were allowed. The other 41 cost more than $5 or asked for a coin other
+  than USDC.
 
 ## What is checked
 
@@ -102,12 +159,25 @@ quote digest, quote match, per-payment limit, x402 limit, daily limit, reused no
 the same purchase refused on another payment type in the last 24 hours, and duplicate
 payment. The decision is written to disk before the answer is given.
 
-- `quote_digest` is the SHA-256 of the quote as RFC 8785 canonical JSON. The quote's
-  amount, currency, seller, resource and expiry must equal the payment's.
+These are the fields of `gate_check_permit`. `gate_check_x402` fills them in for you.
+
+- `quote_digest` is the SHA-256 of the quote as RFC 8785 canonical JSON. Leave it and
+  `nonce` out and the gate fills them in. `confirmation_ref` starts with `user-yes-`. The
+  quote's amount, currency, seller, resource and expiry must equal the payment's.
 - For x402, `payTo` must equal `merchant_or_recipient`, `resource.url` must equal
   `resource_url`, and `amount` is in millionths of a USDC.
 - For a Stripe token, `max_amount` is in cents and must cover the amount. Recurring
   tokens are refused.
+
+## Changes in 0.2.0
+
+- An agent can no longer lift a block by recording `failed` or `refunded`. A person
+  does it with `--release`. Blocks that 0.1.1 lifted that way are back.
+- `settled` needs a transaction id that fits the network and was not used before.
+- `gate_check_x402` takes the seller's payment option as it is. Before, an agent had to
+  compute a SHA-256 and know an undocumented prefix.
+- `--stdio` lets the agent start the gate itself.
+- Base addresses in the allowlist match in any letter case.
 
 ## Changes in 0.1.1
 

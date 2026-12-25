@@ -168,8 +168,8 @@ describe("a retry that looks different", () => {
         expect(gate.checkPermit(retryWith()).deny_reasons).toEqual(["duplicate_intent_pending"]);
         gate.recordSettlement({
           permit_hash: allowed.permit_hash as string,
-          settlement_ref: "checked with the seller",
-          status: "failed",
+          settlement_ref: paid.rail !== "usdc_x402" ? "pi_1" : paid.network === "eip155:8453" ? `0x${"a".repeat(64)}` : "5".repeat(88),
+          status: "settled",
           settled_amount: paid.exact_amount,
           settled_currency: paid.currency,
         });

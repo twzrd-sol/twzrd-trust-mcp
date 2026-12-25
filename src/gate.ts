@@ -2,6 +2,7 @@ import { generateKeyPairSync, sign, verify, type KeyObject } from "node:crypto";
 import { randomUUID } from "node:crypto";
 import { canonicalize, sha256CanonicalHex, sha256Hex } from "./canonical.js";
 import {
+  DEFAULT_LEDGER_PATH,
   MAX_DAILY_USD,
   MAX_PER_TX_USD,
   MAX_X402_USDC,
@@ -36,6 +37,34 @@ const HEX_64 = /^[0-9a-f]{64}$/;
  * Amounts are compared with BigInt minor units, never Number.
  * USD: cents. USDC: 1e6 atomic units. Daily sums are micro-USD.
  */
+/**
+ * The command a person runs to lift a block. It names the ledger when
+ * that is not the default one: an agent's settings are not set in the
+ * person's terminal.
+ */
+export function releaseCommand(ledgerPath: string, permitHash: string): string {
+  const path = ledgerPath === DEFAULT_LEDGER_PATH ? "" : `GATE_LEDGER_PATH='${ledgerPath.replace(/'/g, `'\\''`)}' `;
+  return `${path}npx twzrd-trust-mcp --release ${permitHash}`;
+}
+
+/**
+ * Whether this could be the id of the payment. The gate does not look
+ * it up. It stops "timeout" or "unknown" from passing as proof.
+ */
+function looksLikeRef(ref: string, permit: LedgerEntry): boolean {
+  if (typeof ref !== "string") return false;
+  if (permit.rail !== "usdc_x402") return ref.trim().length > 0;
+  return permit.network === "eip155:8453"
+    ? /^0x[0-9a-fA-F]{64}$/.test(ref)
+    : /^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(ref);
+}
+
+/** Base addresses are hex, so letter case carries no meaning. In every other id it does. */
+function samePayee(listed: string, asked: string): boolean {
+  const hex = /^0x[0-9a-fA-F]{40}$/;
+  return listed === asked || (hex.test(listed) && hex.test(asked) && listed.toLowerCase() === asked.toLowerCase());
+}
+
 export class Gate {
   readonly config: GateConfig;
   readonly ledger: JsonlLedger;
@@ -360,11 +389,11 @@ export class Gate {
     const allowed = this.config.allowedMerchants;
     const merchantOk =
       typeof input.merchant_or_recipient === "string" &&
-      allowed.includes(input.merchant_or_recipient);
+      allowed.some((id) => samePayee(id, input.merchant_or_recipient));
     const sellerOk =
       input.seller_id === null ||
       input.seller_id === input.merchant_or_recipient ||
-      allowed.includes(input.seller_id);
+      allowed.some((id) => samePayee(id, input.seller_id as string));
     if (merchantOk && sellerOk) pass("allowlist");
     else {
       fail(
@@ -476,7 +505,7 @@ export class Gate {
         fail(
           "duplicate_intent",
           "duplicate_intent_pending",
-          `the same resource + amount was already allowed in permit ${pending.permit_hash} (decision ${pending.decision_id}) and no outcome is recorded${expired ? "; that permit has expired, but the payment may still have gone through" : ""}. Check the wallet or the seller, then call gate_record_settlement. A timeout or a lost reply is not a failed payment`,
+          `the same resource + amount was already allowed in permit ${pending.permit_hash} (decision ${pending.decision_id}) and it is not known what happened to it${expired ? "; that permit has expired, but the payment may still have gone through" : ""}. Look for it in the wallet. If it went through, call gate_record_settlement with its transaction id. If it did not, only a person can lift this: ${releaseCommand(this.ledger.path, pending.permit_hash!)}`,
         );
       } else pass("duplicate_intent");
     }
@@ -591,6 +620,7 @@ export class Gate {
         decision_id: randomUUID(),
         timestamp: new Date().toISOString(),
         recorded: false,
+        still_blocked: true,
         deny_reasons: [err instanceof LedgerError ? err.code : "ledger_unreadable"],
         permit_hash: input.permit_hash,
         mode: this.config.mode,
@@ -610,7 +640,14 @@ export class Gate {
       permit.currency !== input.settled_currency
     ) {
       denyReasons.push("settlement_amount_mismatch");
+    } else if (input.status === "settled") {
+      const ref = input.settlement_ref;
+      if (!looksLikeRef(ref, permit)) denyReasons.push("settlement_ref_invalid");
+      else if (this.ledger.refUsedElsewhere(ref, input.permit_hash)) denyReasons.push("settlement_ref_reused");
     }
+
+    // An agent's "failed" or "refunded" is kept as a note. It lifts nothing.
+    const stillBlocked = input.status !== "settled" && !this.ledger.isResolved(input.permit_hash);
 
     const entry: LedgerEntry = {
       decision_id: decisionId,
@@ -637,6 +674,7 @@ export class Gate {
         decision_id: decisionId,
         timestamp,
         recorded: false,
+        still_blocked: true,
         deny_reasons: denyReasons,
         permit_hash: input.permit_hash,
         mode: this.config.mode,
@@ -650,6 +688,7 @@ export class Gate {
         decision_id: decisionId,
         timestamp,
         recorded: false,
+        still_blocked: true,
         deny_reasons: ["ledger_append_failed"],
         permit_hash: input.permit_hash,
         mode: this.config.mode,
@@ -660,6 +699,7 @@ export class Gate {
       decision_id: decisionId,
       timestamp,
       recorded: true,
+      still_blocked: stillBlocked,
       deny_reasons: [],
       permit_hash: input.permit_hash,
       mode: this.config.mode,

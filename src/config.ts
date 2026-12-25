@@ -19,6 +19,10 @@ export const MAX_PER_TX_USD = 25;
 export const MAX_X402_USDC = 5;
 export const MAX_DAILY_USD = 50;
 
+// Not relative to the working directory: started from another folder,
+// the gate would forget every payment it had allowed.
+export const DEFAULT_LEDGER_PATH = join(homedir(), ".twzrd", "trust-mcp", "ledger.jsonl");
+
 export type GateMode = "mock" | "live";
 
 export interface GateConfig {
@@ -94,13 +98,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GateConfig {
     maxX402Usdc,
     maxDailyUsd,
     allowedMerchants: loadAllowlist(env),
-    ledgerPath: str(
-      env,
-      "GATE_LEDGER_PATH",
-      // Not relative to the working directory: started from another
-      // folder, the gate would forget every payment it had allowed.
-      join(homedir(), ".twzrd", "trust-mcp", "ledger.jsonl"),
-    ),
+    ledgerPath: str(env, "GATE_LEDGER_PATH", DEFAULT_LEDGER_PATH),
     port: num(env, "PORT", 3003),
   };
 

@@ -1,18 +1,57 @@
 import type { Express, Request, Response } from "express";
+import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { sha256CanonicalHex } from "./canonical.js";
 import { loadConfig, type GateConfig } from "./config.js";
-import { Gate } from "./gate.js";
+import { Gate, releaseCommand } from "./gate.js";
 import { JsonlLedger } from "./ledger.js";
+import type { GateCheckResult, SettlementResult } from "./types.js";
+import { permitInputFor } from "./x402.js";
+
+export const VERSION = "0.2.0";
 
 function textResult(payload: unknown): {
   content: { type: "text"; text: string }[];
 } {
   return { content: [{ type: "text", text: JSON.stringify(payload, null, 2) }] };
 }
+
+/** The decision, plus what to do about it in words an agent can follow. */
+function decisionResult(r: GateCheckResult): ReturnType<typeof textResult> {
+  const permit = r.permit_receipt;
+  const next = permit
+    ? `Allowed. Pay ${permit.exact_amount} ${permit.currency} to ${permit.merchant_or_recipient} once. Then call gate_record_settlement with this permit_hash. If the reply is lost, do not pay again: look for the payment in the wallet.`
+    : "Not allowed. Do not pay. The reason is under checks.";
+  return textResult({ ...r, next });
+}
+
+function outcomeResult(r: SettlementResult, ledgerPath: string): ReturnType<typeof textResult> {
+  const next = !r.recorded
+    ? "Not recorded. The payment stays blocked. If you have no transaction id from the wallet or the seller, tell the person what happened and stop."
+    : r.still_blocked
+      ? `Noted, but the same payment stays blocked, because it may still have gone through. Do not pay again. Ask the person to look in the wallet. Only they can lift this, in a terminal: ${releaseCommand(ledgerPath, r.permit_hash)}`
+      : "Recorded as paid. If you did not get what was bought, ask the seller about this transaction. Paying again is a second purchase and needs the person's agreement.";
+  return textResult({ ...r, next });
+}
+
+const networkShape = z.enum([
+  "eip155:8453",
+  "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+]);
+
+/** One entry of a seller's `accepts` list. Members the gate does not read are dropped. */
+const paymentOptionShape = z.object({
+  scheme: z.literal("exact"),
+  network: networkShape.describe("eip155:8453 is Base, the other is Solana"),
+  asset: z.string().describe("The coin's address, as the seller sent it"),
+  payTo: z.string().describe("The seller's address, as the seller sent it"),
+  amount: z.string().describe("As the seller sent it: whole millionths of a USDC, so 10000 is one cent"),
+});
 
 const quoteShape = z.object({
   quoted_amount: z.string(),
@@ -22,23 +61,13 @@ const quoteShape = z.object({
   quoted_expires_at: z.string(),
 });
 
-const x402Shape = z
-  .object({
-    scheme: z.literal("exact"),
-    network: z.enum([
-      "eip155:8453",
-      "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
-    ]),
-    asset: z.string(),
-    payTo: z.string(),
-    amount: z.string(),
-    resource: z.object({ url: z.string() }),
-  })
+const x402Shape = paymentOptionShape
+  .extend({ resource: z.object({ url: z.string() }) })
   .optional();
 
 const sptShape = z
   .object({
-    max_amount: z.number(),
+    max_amount: z.number().describe("In cents"),
     currency: z.enum(["USD", "USDC"]),
     expires_at: z.string(),
     // Must be absent/null; a set value is rejected by the gate.
@@ -47,10 +76,13 @@ const sptShape = z
   })
   .optional();
 
+const approvalRule =
+  "Only after the person agreed to this exact payment. Never make one up";
+
 export function createMcpServer(config: GateConfig, gate: Gate): McpServer {
   const server = new McpServer({
     name: "twzrd-trust-mcp",
-    version: "0.1.1",
+    version: VERSION,
   });
 
   server.tool(
@@ -63,29 +95,42 @@ export function createMcpServer(config: GateConfig, gate: Gate): McpServer {
   );
 
   server.tool(
-    "gate_check_permit",
-    "Run input, confirmation, expiry, rail/network/currency, allowlist, quote binding, per-tx / x402 / daily caps, replay, rail-fallback, and duplicate-intent (same resource + amount already allowed, to any recipient, outcome not recorded) checks in order, then issue a signed permit receipt on allow. Logs the decision to the JSONL ledger BEFORE returning. A deny never executes. Quote object is required; SHA256(JCS(quote)) is verified pre-execution.",
+    "gate_check_x402",
+    "Ask before paying a seller that answered 402 Payment Required (x402 version 2, USDC on Base or Solana). Copy the seller's payment option as it is. Pay only if allow is true, once, then call gate_record_settlement. The same purchase is refused until its outcome is recorded.",
     {
-      buyer_intent: z.string(),
-      rail: z.enum(["stripe_spt", "stripe_card", "usdc_x402"]),
-      network: z
-        .enum([
-          "eip155:8453",
-          "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
-        ])
-        .nullable(),
-      seller_id: z.string().nullable(),
-      merchant_or_recipient: z.string(),
-      resource_url: z.string(),
-      exact_amount: z.string(),
+      buying: z.string().describe("What is being bought, in a few words"),
+      resource_url: z.string().describe("The https address being paid for: resource.url in the seller's answer"),
+      payment_option: paymentOptionShape.describe("The entry of the seller's accepts list you would pay, copied unchanged"),
+      approval: z
+        .string()
+        .optional()
+        .describe(`What the person said to approve it. ${approvalRule}. Leave it out if nobody agreed: the answer is then no`),
+    },
+    async (args) => decisionResult(gate.checkPermit(permitInputFor(args))),
+  );
+
+  server.tool(
+    "gate_check_permit",
+    "Ask before paying by Stripe card or shared payment token. Also takes USDC over x402, but gate_check_x402 is simpler for that. The amount, seller, resource and expiry must be the same everywhere they appear. Pay only if allow is true, once, then call gate_record_settlement. The same purchase is refused until its outcome is recorded.",
+    {
+      buyer_intent: z.string().describe("What is being bought, in up to 500 characters"),
+      rail: z.enum(["stripe_spt", "stripe_card", "usdc_x402"]).describe("stripe_spt is a shared payment token"),
+      network: networkShape.nullable().describe("null for Stripe"),
+      seller_id: z.string().nullable().describe("The Stripe seller id. null for x402"),
+      merchant_or_recipient: z.string().describe("Who gets the money: the seller id, or the payTo address for x402"),
+      resource_url: z.string().describe("The https address of what is being bought"),
+      exact_amount: z.string().describe('In whole units: "5.00" for USD, "5.000000" for USDC'),
       currency: z.enum(["USD", "USDC"]),
-      quote_digest: z.string(),
-      expires_at: z.string(),
-      nonce: z.string(),
-      confirmation_ref: z.string(),
-      quote: quoteShape,
-      x402_requirement: x402Shape,
-      spt_limits: sptShape,
+      quote_digest: z
+        .string()
+        .optional()
+        .describe("SHA-256 of the quote as RFC 8785 canonical JSON. Leave it out and the gate computes it"),
+      expires_at: z.string().describe("When the permit ends, ISO 8601, at most 24 hours ahead. The same as quoted_expires_at"),
+      nonce: z.string().optional().describe("A new random UUID v4. Leave it out and the gate makes one"),
+      confirmation_ref: z.string().describe(`user-yes- followed by what the person said to approve it. ${approvalRule}`),
+      quote: quoteShape.describe("What the seller asked for"),
+      x402_requirement: x402Shape.describe("Required for x402: the seller's payment option, plus resource.url"),
+      spt_limits: sptShape.describe("Required for stripe_spt: the token's own limits"),
     },
     async (args) => {
       const result = gate.checkPermit({
@@ -97,28 +142,28 @@ export function createMcpServer(config: GateConfig, gate: Gate): McpServer {
         resource_url: args.resource_url,
         exact_amount: args.exact_amount,
         currency: args.currency,
-        quote_digest: args.quote_digest,
+        quote_digest: args.quote_digest ?? sha256CanonicalHex(args.quote),
         expires_at: args.expires_at,
-        nonce: args.nonce,
+        nonce: args.nonce ?? randomUUID(),
         confirmation_ref: args.confirmation_ref,
         quote: args.quote,
         x402_requirement: args.x402_requirement,
         spt_limits: args.spt_limits,
       });
-      return textResult(result);
+      return decisionResult(result);
     },
   );
 
   server.tool(
     "gate_record_settlement",
-    "Record what happened to an allowed payment. Until this is called, the same payment (resource + amount, to any recipient) stays blocked, even after its permit expires. Record 'failed' only after checking with the wallet or the seller that no money moved: a timeout or a lost reply is not a failure. Amount and currency must match the permit exactly, or the settlement is rejected.",
+    "Record what happened to an allowed payment. Record settled with the transaction id from the wallet or the seller: that frees the same purchase for another time. Never guess an id. A timeout or a lost reply tells you nothing: look in the wallet, and if you cannot, tell the person. failed and refunded are kept as a note, and only a person can then lift the block.",
     {
-      permit_hash: z.string(),
-      settlement_ref: z.string(),
+      permit_hash: z.string().describe("From the answer that allowed the payment"),
+      settlement_ref: z.string().describe("settled: the transaction or charge id. Otherwise: what you know and how"),
       status: z.enum(["settled", "failed", "refunded"]),
-      settled_amount: z.string(),
+      settled_amount: z.string().describe("Exactly as in permit_receipt.exact_amount"),
       settled_currency: z.enum(["USD", "USDC"]),
-      settled_at: z.string().optional(),
+      settled_at: z.string().optional().describe("ISO 8601"),
     },
     async (args) => {
       const result = gate.recordSettlement({
@@ -129,11 +174,10 @@ export function createMcpServer(config: GateConfig, gate: Gate): McpServer {
         settled_currency: args.settled_currency,
         settled_at: args.settled_at,
       });
-      return textResult(result);
+      return outcomeResult(result, config.ledgerPath);
     },
   );
 
-  void config;
   return server;
 }
 
@@ -200,6 +244,14 @@ export function start(): void {
       `twzrd-trust-mcp listening on http://127.0.0.1:${config.port}/mcp (mode=${config.mode})`,
     );
   });
+}
+
+/** The agent starts the gate itself and talks to it over stdin and stdout. */
+export async function startStdio(): Promise<void> {
+  const config = loadConfig();
+  const gate = new Gate(config, new JsonlLedger(config.ledgerPath));
+  // Nothing else may write to stdout: it carries the protocol.
+  await createMcpServer(config, gate).connect(new StdioServerTransport());
 }
 
 // Run only when executed directly, not when imported by tests.
