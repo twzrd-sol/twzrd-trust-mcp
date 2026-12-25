@@ -64,11 +64,11 @@ function looksLikeRef(ref: string, permit: LedgerEntry): boolean {
  * differ by a little. Without a zone it can be local time anywhere, and
  * a date alone is the whole day.
  */
-function latestPaidAt(text: string | undefined): number | null {
-  const m = /^(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d(?::\d\d(?:\.\d+)?)?) ?(Z|UTC|[+-]\d\d:\d\d)?)?$/i.exec(text?.trim() ?? "");
+function latestPaidAt(text: unknown): number | null {
+  const m = /^(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d(?::\d\d(?:\.\d+)?)?) ?(Z|UTC|GMT|([+-]\d\d):?(\d\d)?)?)?$/i.exec(String(text).trim());
   if (!m) return null;
-  const [, day, time = "23:59:59", zone] = m;
-  const at = Date.parse(`${day}T${time}${zone && !/^utc$/i.test(zone) ? zone.toUpperCase() : "Z"}`);
+  const [, day, time = "23:59:59", zone, hours, minutes = "00"] = m;
+  const at = Date.parse(`${day}T${time}${hours ? `${hours}:${minutes}` : "Z"}`);
   return Number.isFinite(at) ? at + (zone ? 5 : 12 * 60) * 60_000 : null;
 }
 

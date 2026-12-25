@@ -353,6 +353,8 @@ describe("the id of an earlier payment", () => {
       ["days ago", ago(2 * day)],
       ["ten minutes ago", ago(10)],
       ["in another zone", ago(10 - 330).replace("Z", "+05:30")],
+      ["in a zone without a colon", ago(10 + 300).replace("Z", "-0500")],
+      ["in a zone of hours only", ago(10 + 300).replace("Z", "-05")],
       ["with a space and UTC", ago(10).replace("T", " ").replace(/\..*/, " UTC")],
       ["without a zone", ago(2 * day).slice(0, 19)],
       ["a day alone", ago(3 * day).slice(0, 10)],
@@ -360,7 +362,7 @@ describe("the id of an earlier payment", () => {
       const { settle, call } = await paid();
       const r = await settle(at);
       expect(r).toMatchObject({ recorded: false, still_blocked: true, deny_reasons: ["settlement_before_permit"] });
-      expect(r.next).toContain("was made before this one was allowed");
+      expect(r.next).toContain("that date is before this payment was allowed");
       expect((await call("gate_check_x402", buy())).allow).toBe(false);
     });
 
@@ -373,6 +375,7 @@ describe("the id of an earlier payment", () => {
       ["left out", undefined],
       ["not a time", "just now"],
       ["not a day", "2026-02-31T99:00:00Z"],
+      ["now, in a zone without a colon", ago(300).replace("Z", "-0500")],
     ])("settles its own payment: %s", async (_name, at) => {
       const { settle } = await paid();
       expect(await settle(at)).toMatchObject({ recorded: true, still_blocked: false });
@@ -408,6 +411,15 @@ describe("the id of an earlier payment", () => {
       writeFileSync(path, rows.map((e) => JSON.stringify(e) + "\n").join(""));
       expect((await settle(ago(2 * day))).deny_reasons).toEqual(["settlement_before_permit"]);
       expect((await settle(undefined, older.permit_hash)).recorded).toBe(true);
+    });
+
+    it("ignores a date in the record file that is not text", async () => {
+      const { settle, path } = await paid();
+      await settle(ago(2 * day));
+      const rows = readFileSync(path, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+      rows.at(-1).settled_at = 1766000000;
+      writeFileSync(path, rows.map((e) => JSON.stringify(e) + "\n").join(""));
+      expect((await settle()).recorded).toBe(true);
     });
 
     it("does not take a date from a note", async () => {

@@ -41,7 +41,7 @@ const NOT_RECORDED: Record<string, string> = {
   settlement_ref_reused:
     "Not recorded: that id was already given for another payment, or with another payment's amount. Look for this payment's own id in the wallet. If there is none, tell the person what happened and stop.",
   settlement_before_permit:
-    "Not recorded: that payment was made before this one was allowed, so it is another purchase. Look for a later one in the wallet. If there is none, tell the person what happened and stop. Never change the date to make it fit. If it was copied wrongly, copy it again with its time zone.",
+    "Not recorded: that date is before this payment was allowed. First check that the date and its time zone are copied exactly. If they are, it is another purchase: look for a later one in the wallet. If there is none, tell the person what happened and stop. Never change the date to make it fit.",
 };
 
 function outcomeResult(
