@@ -164,7 +164,8 @@ export class JsonlLedger {
    * payment. Notes and refused attempts count too: the id of a payment
    * that was refunded, or written down wrongly, says nothing about a
    * later one. An attempt that named no payment does not count, and
-   * neither does one refused here, because the id belongs to the first.
+   * neither does one refused here, because the id belongs to the first,
+   * or one refused for its date, because it is not that permit's.
    */
   refUsedElsewhere(ref: string, permit: LedgerEntry): boolean {
     const all = this.readAll();
@@ -175,7 +176,7 @@ export class JsonlLedger {
       if (e.type !== "gate_record_settlement" || !mentions(String(e.settlement_ref ?? ""), ref)) return false;
       // A payment has no id before it is allowed.
       if (i < allowedAt) return true;
-      if (e.deny_reasons?.some((r) => r === "unknown_permit" || r === "settlement_ref_reused")) return false;
+      if (e.deny_reasons?.some((r) => r === "unknown_permit" || r === "settlement_ref_reused" || r === "settlement_before_permit")) return false;
       // Sent with the amount of another open payment, it is that payment's
       // id under a mistaken permit hash. Correcting the amount to fit must
       // not make it settle this one.
@@ -187,6 +188,14 @@ export class JsonlLedger {
       }
       return e.permit_hash !== permit.permit_hash;
     });
+  }
+
+  /** When the agent said the payment with this id was made, newest first. */
+  datesGiven(ref: string): (string | undefined)[] {
+    return this.readAll()
+      .filter((e) => e.settlement_status === "settled" && mentions(String(e.settlement_ref ?? ""), ref))
+      .map((e) => e.settled_at)
+      .reverse();
   }
 
   /** Whether the gate made this hash itself. It has the same shape as a transaction id on Base. */

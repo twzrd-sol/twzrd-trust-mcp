@@ -107,6 +107,7 @@ export type DenyReason =
   | "unknown_permit"
   | "settlement_ref_invalid"
   | "settlement_ref_reused"
+  | "settlement_before_permit"
   | "settlement_amount_mismatch";
 
 export interface CheckResult {
@@ -178,6 +179,8 @@ export interface LedgerEntry {
   checks?: Record<string, CheckResult>;
   settlement_ref?: string;
   settlement_status?: string;
+  /** When the agent says it was paid, as it wrote it. */
+  settled_at?: string;
   settled_amount?: string;
   settled_currency?: Currency;
   /** Written only by the --release command, never by a tool call. */

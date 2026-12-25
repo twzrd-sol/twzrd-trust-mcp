@@ -13,7 +13,7 @@ import { JsonlLedger } from "./ledger.js";
 import type { GateCheckResult, SettlementResult } from "./types.js";
 import { permitInputFor } from "./x402.js";
 
-export const VERSION = "0.2.1";
+export const VERSION = "0.2.2";
 
 function textResult(payload: unknown): {
   content: { type: "text"; text: string }[];
@@ -40,6 +40,8 @@ const NOT_RECORDED: Record<string, string> = {
     "Not recorded: that is not a transaction or charge id for this payment. On Base it is 0x and 64 hex digits, on Solana 64 to 88 letters and digits, for Stripe one word such as pi_123, without # or /. Take it from the wallet or the seller. Never guess one. If you have none, tell the person what happened and stop.",
   settlement_ref_reused:
     "Not recorded: that id was already given for another payment, or with another payment's amount. Look for this payment's own id in the wallet. If there is none, tell the person what happened and stop.",
+  settlement_before_permit:
+    "Not recorded: that payment was made before this one was allowed, so it is another purchase. Look for a later one in the wallet. If there is none, tell the person what happened and stop. Never change the date to make it fit. If it was copied wrongly, copy it again with its time zone.",
 };
 
 function outcomeResult(
@@ -195,7 +197,7 @@ export function createMcpServer(config: GateConfig, gate: Gate): McpServer {
       status: z.enum(["settled", "failed", "refunded"]),
       settled_amount: z.string().describe("Exactly as in permit_receipt.exact_amount"),
       settled_currency: z.enum(["USD", "USDC"]),
-      settled_at: z.string().optional().describe("ISO 8601"),
+      settled_at: z.string().optional().describe("When it was paid, copied from the wallet or the seller, as ISO 8601 with the time zone. Leave it out if they do not say"),
     },
     async (args) => {
       const result = gate.recordSettlement({

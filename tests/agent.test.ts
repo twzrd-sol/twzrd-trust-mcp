@@ -338,6 +338,85 @@ describe("the id of an earlier payment", () => {
     expect((await outcome(first.permit_hash, "settled", TX)).recorded).toBe(true);
   });
 
+  describe("with the date the wallet shows", () => {
+    const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+    const day = 24 * 60;
+    async function paid() {
+      const a = await agent();
+      const { permit_hash } = await a.call("gate_check_x402", buy());
+      const settle = (settled_at?: string, hash = permit_hash, over: Record<string, unknown> = {}) =>
+        a.call("gate_record_settlement", { permit_hash: hash, status: "settled", settlement_ref: TX, settled_amount: "0.020000", settled_currency: "USDC", settled_at, ...over });
+      return { ...a, settle, permit_hash };
+    }
+
+    it.each([
+      ["days ago", ago(2 * day)],
+      ["ten minutes ago", ago(10)],
+      ["in another zone", ago(10 - 330).replace("Z", "+05:30")],
+      ["with a space and UTC", ago(10).replace("T", " ").replace(/\..*/, " UTC")],
+      ["without a zone", ago(2 * day).slice(0, 19)],
+      ["a day alone", ago(3 * day).slice(0, 10)],
+    ])("is another purchase if it is older than the permit: %s", async (_name, at) => {
+      const { settle, call } = await paid();
+      const r = await settle(at);
+      expect(r).toMatchObject({ recorded: false, still_blocked: true, deny_reasons: ["settlement_before_permit"] });
+      expect(r.next).toContain("was made before this one was allowed");
+      expect((await call("gate_check_x402", buy())).allow).toBe(false);
+    });
+
+    it.each([
+      ["now", ago(0)],
+      ["a clock that is a little behind", ago(4)],
+      ["only the minute", ago(0).slice(0, 16) + "Z"],
+      ["local time without a zone, in the far west", ago(11 * 60).slice(0, 19)],
+      ["today, a day alone", ago(0).slice(0, 10)],
+      ["left out", undefined],
+      ["not a time", "just now"],
+      ["not a day", "2026-02-31T99:00:00Z"],
+    ])("settles its own payment: %s", async (_name, at) => {
+      const { settle } = await paid();
+      expect(await settle(at)).toMatchObject({ recorded: true, still_blocked: false });
+    });
+
+    it("stays too old when the date is left out, and can be corrected", async () => {
+      const { settle } = await paid();
+      await settle(ago(2 * day));
+      expect((await settle()).deny_reasons).toEqual(["settlement_before_permit"]);
+      expect((await settle("yesterday")).deny_reasons).toEqual(["settlement_before_permit"]);
+      expect((await settle("2026-02-31T99:00:00Z")).deny_reasons).toEqual(["settlement_before_permit"]);
+      expect((await settle(ago(0))).recorded).toBe(true);
+    });
+
+    it("goes by the last date given", async () => {
+      const { settle, permit_hash } = await paid();
+      await settle(ago(2 * day));
+      expect((await settle(ago(0), permit_hash, { settled_amount: "0.02" })).deny_reasons).toEqual(["settlement_amount_mismatch"]);
+      expect((await settle()).recorded).toBe(true);
+    });
+
+    it("says nothing about another id", async () => {
+      const { settle, permit_hash } = await paid();
+      await settle(ago(2 * day));
+      expect((await settle(undefined, permit_hash, { settlement_ref: `0x${"b2".repeat(32)}` })).recorded).toBe(true);
+    });
+
+    it("still settles the older payment that it belongs to", async () => {
+      const { settle, call, path } = await paid();
+      const older = await call("gate_check_x402", buy({ resource_url: "https://seller.example/other" }));
+      const rows = readFileSync(path, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+      rows.find((e) => e.permit_hash === older.permit_hash).timestamp = ago(3 * day);
+      writeFileSync(path, rows.map((e) => JSON.stringify(e) + "\n").join(""));
+      expect((await settle(ago(2 * day))).deny_reasons).toEqual(["settlement_before_permit"]);
+      expect((await settle(undefined, older.permit_hash)).recorded).toBe(true);
+    });
+
+    it("does not take a date from a note", async () => {
+      const { settle, call, permit_hash } = await paid();
+      await call("gate_record_settlement", { permit_hash, status: "failed", settlement_ref: `no reply, maybe ${TX}`, settled_amount: "0.020000", settled_currency: "USDC", settled_at: ago(2 * day) });
+      expect((await settle()).recorded).toBe(true);
+    });
+  });
+
   it("is not one of the hashes the gate gave out", async () => {
     const { call, outcome } = await agent();
     const answer = await call("gate_check_x402", buy());

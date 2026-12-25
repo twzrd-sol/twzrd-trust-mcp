@@ -59,6 +59,19 @@ function looksLikeRef(ref: string, permit: LedgerEntry): boolean {
     : /^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(ref);
 }
 
+/**
+ * The latest moment this can mean, or null if it is not a time. Clocks
+ * differ by a little. Without a zone it can be local time anywhere, and
+ * a date alone is the whole day.
+ */
+function latestPaidAt(text: string | undefined): number | null {
+  const m = /^(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d(?::\d\d(?:\.\d+)?)?) ?(Z|UTC|[+-]\d\d:\d\d)?)?$/i.exec(text?.trim() ?? "");
+  if (!m) return null;
+  const [, day, time = "23:59:59", zone] = m;
+  const at = Date.parse(`${day}T${time}${zone && !/^utc$/i.test(zone) ? zone.toUpperCase() : "Z"}`);
+  return Number.isFinite(at) ? at + (zone ? 5 : 12 * 60) * 60_000 : null;
+}
+
 /** Base addresses are hex, so letter case carries no meaning. In every other id it does. */
 function samePayee(listed: string, asked: string): boolean {
   const hex = /^0x[0-9a-fA-F]{40}$/;
@@ -648,6 +661,11 @@ export class Gate {
         denyReasons.push("settlement_ref_invalid");
       }
       else if (this.ledger.refUsedElsewhere(ref, permit)) denyReasons.push("settlement_ref_reused");
+      else {
+        // Leaving the date out does not undo one that was given before.
+        const paidAt = [input.settled_at, ...this.ledger.datesGiven(ref)].map(latestPaidAt).find((t) => t !== null) ?? Infinity;
+        if (paidAt < Date.parse(permit.timestamp)) denyReasons.push("settlement_before_permit");
+      }
     }
 
     // An agent's "failed" or "refunded" is kept as a note. It lifts nothing.
@@ -668,6 +686,7 @@ export class Gate {
       permit_hash: input.permit_hash,
       settlement_ref: ref,
       settlement_status: input.status,
+      settled_at: input.settled_at,
       settled_amount: input.settled_amount,
       settled_currency: input.settled_currency,
       deny_reasons: denyReasons,
