@@ -180,9 +180,10 @@ These are the fields of `gate_check_permit`. `gate_check_x402` fills them in for
 
 ## Changes in 0.2.1
 
-- Uses `zod` 4, because `npm install` warned about version 3. The answers are the same.
-- The tool definition no longer forbids the extra fields of a seller's payment option.
-  The agent is told to copy it unchanged, and those fields are ignored as before.
+- Uses `zod` 4, because `npm install` warned about version 3. No payment rule changed.
+- The tool definitions no longer forbid extra fields, because a seller's payment option
+  can have them. The gate ignores any field it does not know, as before, so a misspelt
+  or misplaced field is not checked.
 
 ## Changes in 0.2.0
 
