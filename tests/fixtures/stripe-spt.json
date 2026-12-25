@@ -1,0 +1,8 @@
+{
+  "seller_id": "acct_mock_001",
+  "usage_limits": {
+    "max_amount": 2500,
+    "currency": "USD",
+    "expires_at": "2026-11-12T20:00:00Z"
+  }
+}
