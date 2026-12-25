@@ -180,8 +180,10 @@ export class JsonlLedger {
       // id under a mistaken permit hash. Correcting the amount to fit must
       // not make it settle this one.
       if (e.deny_reasons?.includes("settlement_amount_mismatch")) {
-        if (e.settled_amount === permit.exact_amount) return false;
-        if (all.some((p) => p.allow === true && p.exact_amount === e.settled_amount && !settled(p))) return true;
+        const paid = (p: LedgerEntry): boolean =>
+          p.exact_amount === e.settled_amount && p.currency === e.settled_currency;
+        if (paid(permit)) return false;
+        if (all.some((p) => p.allow === true && paid(p) && !settled(p))) return true;
       }
       return e.permit_hash !== permit.permit_hash;
     });

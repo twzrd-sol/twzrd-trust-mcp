@@ -303,6 +303,18 @@ describe("the id of an earlier payment", () => {
     expect((await outcome(second.permit_hash, "settled", TX)).deny_reasons).toEqual(["settlement_ref_reused"]);
   });
 
+  it("stays with its own payment after a wrong currency, which can be corrected", async () => {
+    const { call, outcome } = await agent();
+    const paid = await call("gate_check_x402", buy({ resource_url: "https://seller.example/other" }));
+    const unknown = await call("gate_check_x402", buy());
+    const slip = { permit_hash: paid.permit_hash, status: "settled", settlement_ref: TX, settled_amount: "0.020000", settled_currency: "USD" };
+    expect((await call("gate_record_settlement", slip)).deny_reasons).toEqual(["settlement_amount_mismatch"]);
+    // The same price, but another purchase.
+    expect((await outcome(unknown.permit_hash, "settled", TX)).deny_reasons).toEqual(["settlement_ref_reused"]);
+    expect((await call("gate_check_x402", buy())).allow).toBe(false);
+    expect((await outcome(paid.permit_hash, "settled", TX)).recorded).toBe(true);
+  });
+
   it("still settles its own payment after the amount was copied wrongly", async () => {
     const { call, outcome } = await agent();
     const first = await call("gate_check_x402", buy());
