@@ -30,13 +30,45 @@ function decisionResult(r: GateCheckResult): ReturnType<typeof textResult> {
   return textResult({ ...r, next });
 }
 
-function outcomeResult(r: SettlementResult, ledgerPath: string): ReturnType<typeof textResult> {
-  const next = !r.recorded
-    ? "Not recorded. The payment stays blocked. If you have no transaction id from the wallet or the seller, tell the person what happened and stop."
-    : r.still_blocked
-      ? `Noted, but the same payment stays blocked, because it may still have gone through. Do not pay again. Ask the person to look in the wallet. Only they can lift this, in a terminal: ${releaseCommand(ledgerPath, r.permit_hash)}`
-      : "Recorded as paid. If you did not get what was bought, ask the seller about this transaction. Paying again is a second purchase and needs the person's agreement.";
-  return textResult({ ...r, next });
+/** Why an outcome was not recorded, and what would make it right. */
+const NOT_RECORDED: Record<string, string> = {
+  unknown_permit:
+    "Not recorded: no allowed payment has this permit_hash. Copy it from the answer that allowed the payment.",
+  settlement_amount_mismatch:
+    "Not recorded: the amount or currency is not the allowed one. Copy both from permit_receipt.",
+  settlement_ref_invalid:
+    "Not recorded: that is not a transaction or charge id for this payment. Take the id from the wallet or the seller. Never guess one. If you have none, tell the person what happened and stop.",
+  settlement_ref_reused:
+    "Not recorded: that id was already given for another payment. Look for this payment's own id in the wallet. If there is none, tell the person what happened and stop.",
+};
+
+function outcomeResult(
+  r: SettlementResult,
+  status: "settled" | "failed" | "refunded",
+  ledgerPath: string,
+): ReturnType<typeof textResult> {
+  const said: string[] = [];
+  if (!r.recorded) {
+    said.push(
+      NOT_RECORDED[r.deny_reasons.at(-1) ?? ""] ??
+        "Not recorded: the gate could not use its ledger, so it allows nothing. Do not pay again. Tell the person.",
+    );
+  } else said.push(status === "settled" ? "Recorded as paid." : "Noted.");
+
+  if (r.blocked_by !== null) {
+    said.push(
+      r.blocked_by === r.permit_hash
+        ? "The same payment stays blocked, because this one may have gone through."
+        : `The same payment stays blocked, because another one for it, permit ${r.blocked_by}, may have gone through.`,
+      `Do not pay again. Ask the person to look in the wallet. If it did not go through, only they can lift this, in a terminal: ${releaseCommand(ledgerPath, r.blocked_by)}`,
+    );
+  } else if (r.still_blocked === false) {
+    if (r.recorded && status === "settled") {
+      said.push("If you did not get what was bought, ask the seller about this transaction.");
+    }
+    said.push("Paying again is a second purchase and needs the person's agreement.");
+  }
+  return textResult({ ...r, next: said.join(" ") });
 }
 
 const networkShape = z.enum([
@@ -96,7 +128,7 @@ export function createMcpServer(config: GateConfig, gate: Gate): McpServer {
 
   server.tool(
     "gate_check_x402",
-    "Ask before paying a seller that answered 402 Payment Required (x402 version 2, USDC on Base or Solana). Copy the seller's payment option as it is. Pay only if allow is true, once, then call gate_record_settlement. The same purchase is refused until its outcome is recorded.",
+    "Ask before paying a seller that answered 402 Payment Required (x402 version 2, USDC on Base or Solana). Copy the seller's payment option as it is. Pay only if allow is true, once, then call gate_record_settlement. The same purchase is refused until it is known what happened to this one.",
     {
       buying: z.string().describe("What is being bought, in a few words"),
       resource_url: z.string().describe("The https address being paid for: resource.url in the seller's answer"),
@@ -111,7 +143,7 @@ export function createMcpServer(config: GateConfig, gate: Gate): McpServer {
 
   server.tool(
     "gate_check_permit",
-    "Ask before paying by Stripe card or shared payment token. Also takes USDC over x402, but gate_check_x402 is simpler for that. The amount, seller, resource and expiry must be the same everywhere they appear. Pay only if allow is true, once, then call gate_record_settlement. The same purchase is refused until its outcome is recorded.",
+    "Ask before paying by Stripe card or shared payment token. Also takes USDC over x402, but gate_check_x402 is simpler for that. The amount, seller, resource and expiry must be the same everywhere they appear. Pay only if allow is true, once, then call gate_record_settlement. The same purchase is refused until it is known what happened to this one.",
     {
       buyer_intent: z.string().describe("What is being bought, in up to 500 characters"),
       rail: z.enum(["stripe_spt", "stripe_card", "usdc_x402"]).describe("stripe_spt is a shared payment token"),
@@ -174,7 +206,7 @@ export function createMcpServer(config: GateConfig, gate: Gate): McpServer {
         settled_currency: args.settled_currency,
         settled_at: args.settled_at,
       });
-      return outcomeResult(result, config.ledgerPath);
+      return outcomeResult(result, args.status, config.ledgerPath);
     },
   );
 

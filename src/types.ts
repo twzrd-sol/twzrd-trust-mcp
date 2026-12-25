@@ -142,8 +142,10 @@ export interface SettlementResult {
   decision_id: string;
   timestamp: string;
   recorded: boolean;
-  /** Whether the same payment is still refused after this call. */
-  still_blocked: boolean;
+  /** Whether the same payment is still refused after this call. Null when there is no such permit. */
+  still_blocked: boolean | null;
+  /** The permit whose unknown outcome blocks it: this one, or another for the same purchase. */
+  blocked_by: string | null;
   deny_reasons: string[];
   permit_hash: string;
   mode: string;

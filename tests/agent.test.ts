@@ -1,7 +1,7 @@
 // What an agent and a person see: the tools as published, the stdio
 // command, and the one way to lift a block without a transaction id.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,7 +12,7 @@ import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config.js";
 import { Gate, releaseCommand } from "../src/gate.js";
 import { JsonlLedger } from "../src/ledger.js";
-import { release } from "../src/release.js";
+import { atTerminal, release } from "../src/release.js";
 import { createMcpServer, VERSION } from "../src/server.js";
 import { usdcFromMillionths } from "../src/x402.js";
 
@@ -127,8 +127,29 @@ describe("gate_check_permit", () => {
     const { permit_hash } = await call("gate_check_permit", card);
     const settle = (settlement_ref: string) =>
       call("gate_record_settlement", { permit_hash, settlement_ref, status: "settled", settled_amount: "5.00", settled_currency: "USD" });
-    expect(await settle(" ")).toMatchObject({ recorded: false, deny_reasons: ["settlement_ref_invalid"] });
+    for (const ref of [" ", "timeout", "paid ch_1", "ch_1,ch_2"]) {
+      expect(await settle(ref)).toMatchObject({ recorded: false, deny_reasons: ["settlement_ref_invalid"] });
+    }
     expect(await settle("ch_1")).toMatchObject({ recorded: true, still_blocked: false });
+  });
+
+  it("knows a charge id again with spaces around it", async () => {
+    const { call } = await agent();
+    const settle = (permit_hash: string, settlement_ref: string) =>
+      call("gate_record_settlement", { permit_hash, settlement_ref, status: "settled", settled_amount: "5.00", settled_currency: "USD" });
+    const first = await call("gate_check_permit", card);
+    expect((await settle(first.permit_hash, " ch_1\n")).recorded).toBe(true);
+    const second = await call("gate_check_permit", card);
+    expect(second.allow).toBe(true);
+    for (const ref of ["ch_1", "ch_1 ", "\tch_1"]) {
+      expect((await settle(second.permit_hash, ref)).deny_reasons).toEqual(["settlement_ref_reused"]);
+    }
+    // Card ids are case-sensitive, and an id that contains another is not that one.
+    expect((await settle(second.permit_hash, "ch_12")).recorded).toBe(true);
+    const third = await call("gate_check_permit", card);
+    expect((await settle(third.permit_hash, "h_12")).recorded).toBe(true);
+    const fourth = await call("gate_check_permit", card);
+    expect((await settle(fourth.permit_hash, "CH_1")).recorded).toBe(true);
   });
 
   it("still refuses a digest that does not match the quote", async () => {
@@ -179,6 +200,9 @@ describe("after a lost reply", () => {
     const { call, outcome } = await agent();
     const first = await call("gate_check_x402", buy({ payment_option: onSolana }));
     expect((await outcome(first.permit_hash, "settled", TX)).deny_reasons).toEqual(["settlement_ref_invalid"]);
+    for (const wrong of [63, 89]) {
+      expect((await outcome(first.permit_hash, "settled", "5".repeat(wrong))).deny_reasons).toEqual(["settlement_ref_invalid"]);
+    }
     expect((await outcome(first.permit_hash, "settled", "5".repeat(88))).recorded).toBe(true);
   });
 
@@ -190,12 +214,132 @@ describe("after a lost reply", () => {
   });
 });
 
+describe("the id of an earlier payment", () => {
+  // The first payment is written down some way, a person lifts the block,
+  // and the agent then offers the first payment's id for the second.
+  it.each([
+    ["was noted as refunded", "refunded", TX, "0.020000"],
+    ["was noted as failed", "failed", TX.toUpperCase().replace("0X", "0x"), "0.020000"],
+    ["is inside a longer note", "failed", `wallet shows ${TX}, no reply`, "0.020000"],
+    ["was sent with the wrong amount", "settled", TX, "0.030000"],
+    ["was sent with other words", "settled", `tx ${TX}`, "0.020000"],
+  ])("does not settle the next one when it %s", async (_name, status, ref, amount) => {
+    const { call, outcome, ledger } = await agent();
+    const first = await call("gate_check_x402", buy());
+    expect((await outcome(first.permit_hash, status, ref, amount)).still_blocked).toBe(true);
+    expect((await release(ledger, first.permit_hash, async () => "allow again")).released).toBe(true);
+    const second = await call("gate_check_x402", buy());
+    expect(second.allow).toBe(true);
+    expect(await outcome(second.permit_hash, "settled", TX)).toMatchObject({
+      recorded: false, still_blocked: true, blocked_by: second.permit_hash, deny_reasons: ["settlement_ref_reused"],
+    });
+    expect((await call("gate_check_x402", buy())).deny_reasons).toEqual(["duplicate_intent_pending"]);
+    // Its own id still works.
+    expect((await outcome(second.permit_hash, "settled", `0x${"b2".repeat(32)}`)).recorded).toBe(true);
+  });
+
+  it("does not settle the next one when 0.1.1 wrote it down", async () => {
+    const { call, outcome, ledger } = await agent();
+    const first = await call("gate_check_x402", buy());
+    ledger.append({
+      decision_id: "old", timestamp: new Date().toISOString(), type: "gate_record_settlement", permit_hash: first.permit_hash,
+      settlement_ref: TX, settlement_status: "refunded", settled_amount: "0.020000", settled_currency: "USDC", mode: "mock", source: "twzrd-trust-mcp",
+    });
+    await release(ledger, first.permit_hash, async () => "allow again");
+    const second = await call("gate_check_x402", buy());
+    expect((await outcome(second.permit_hash, "settled", TX)).deny_reasons).toEqual(["settlement_ref_reused"]);
+  });
+
+  it("still settles its own payment after a mistyped permit or a refused reuse", async () => {
+    const { call, outcome } = await agent();
+    const first = await call("gate_check_x402", buy());
+    const second = await call("gate_check_x402", buy({ resource_url: "https://seller.example/other" }));
+    expect((await outcome("0".repeat(64), "settled", TX)).deny_reasons).toEqual(["unknown_permit"]);
+    await outcome(first.permit_hash, "refunded", TX);
+    expect((await outcome(second.permit_hash, "settled", TX)).deny_reasons).toEqual(["settlement_ref_reused"]);
+    expect((await outcome(first.permit_hash, "settled", TX)).recorded).toBe(true);
+  });
+});
+
+describe("what the agent is told after recording an outcome", () => {
+  const STOP = "Do not pay again.";
+  const AGAIN = "Paying again is a second purchase and needs the person's agreement.";
+
+  it("names what was wrong, and says blocked only when it is", async () => {
+    const { call, outcome, path } = await agent();
+    const unknown = await outcome("0".repeat(64), "settled", TX);
+    expect(unknown).toMatchObject({ recorded: false, still_blocked: null, blocked_by: null });
+    expect(unknown.next).toMatch(/^Not recorded: no allowed payment has this permit_hash\./);
+    expect(unknown.next).not.toContain("blocked");
+
+    const { permit_hash } = await call("gate_check_x402", buy());
+    for (const [ref, amount, says] of [
+      [TX, "0.030000", "the amount or currency is not the allowed one"],
+      ["timeout", "0.020000", "that is not a transaction or charge id"],
+    ] as const) {
+      const r = await outcome(permit_hash, "settled", ref, amount);
+      expect(r).toMatchObject({ recorded: false, still_blocked: true, blocked_by: permit_hash });
+      for (const part of [says, STOP, releaseCommand(path, permit_hash)]) expect(r.next).toContain(part);
+    }
+
+    const paid = await outcome(permit_hash, "settled", TX);
+    expect(paid).toMatchObject({ recorded: true, still_blocked: false, blocked_by: null });
+    expect(paid.next).toMatch(/^Recorded as paid\./);
+    expect(paid.next).toContain(AGAIN);
+    // Once it is settled, neither a mistake nor a note blocks it again.
+    for (const [status, ref, amount] of [["settled", TX, "0.030000"], ["refunded", "money came back", "0.020000"]] as const) {
+      const r = await outcome(permit_hash, status, ref, amount);
+      expect(r).toMatchObject({ still_blocked: false, blocked_by: null });
+      expect(r.next).toContain(AGAIN);
+      expect(r.next).not.toContain("stays blocked");
+    }
+  });
+
+  it("names the other payment when that is the one that blocks", async () => {
+    const { call, outcome, ledger, path } = await agent();
+    const first = await call("gate_check_x402", buy());
+    // 0.1.1 allowed a second payment after an agent said "failed".
+    const row = ledger.findPermit(first.permit_hash)!;
+    const other = "c".repeat(64);
+    ledger.append({ ...row, decision_id: "old", nonce: "other", permit_hash: other });
+    const r = await outcome(first.permit_hash, "settled", TX);
+    expect(r).toMatchObject({ recorded: true, still_blocked: true, blocked_by: other });
+    expect(r.next).toMatch(/^Recorded as paid\. The same payment stays blocked, because another one/);
+    for (const part of [STOP, releaseCommand(path, other)]) expect(r.next).toContain(part);
+    expect((await call("gate_check_x402", buy())).checks.duplicate_intent.detail).toContain(other);
+
+    const never = async () => { throw new Error("asked"); };
+    expect((await release(ledger, first.permit_hash, never)).message).toContain(releaseCommand(path, other));
+    expect((await release(ledger, other, async () => "allow again")).message).toBe("Lifted. The same payment can be allowed again.");
+  });
+
+  it("says to stop when the ledger cannot be used", async () => {
+    const { call, outcome, path } = await agent();
+    const { permit_hash } = await call("gate_check_x402", buy());
+    appendFileSync(path, "{half a line");
+    const r = await outcome(permit_hash, "settled", TX);
+    expect(r).toMatchObject({ recorded: false, still_blocked: true, blocked_by: null, deny_reasons: ["ledger_unreadable"] });
+    expect(r.next).toContain("could not use its ledger");
+    expect(r.next).toContain(STOP);
+  });
+
+  it.each([["0.020000", ["ledger_append_failed"]], ["0.030000", ["settlement_amount_mismatch", "ledger_append_failed"]]])(
+    "says to stop when an outcome of %s cannot be written", async (amount, reasons) => {
+      const { call, outcome, ledger } = await agent();
+      const { permit_hash } = await call("gate_check_x402", buy());
+      ledger.append = () => { throw new Error("disk full"); };
+      const r = await outcome(permit_hash, "settled", TX, amount);
+      expect(r).toMatchObject({ recorded: false, still_blocked: true, blocked_by: null, deny_reasons: reasons });
+      expect(r.next).toContain("could not use its ledger");
+    });
+});
+
 describe("a person lifts the block", () => {
   it("only by typing the words, after seeing the payment", async () => {
     const { call, ledger } = await agent();
     const first = await call("gate_check_x402", buy());
     let shown = "";
-    for (const answer of ["", "y", "yes", "allow"]) {
+    for (const answer of ["", "y", "yes", "allow", "allow a", "allow again please", "not allow again"]) {
       const r = await release(ledger, first.permit_hash, async (q) => ((shown = q), answer));
       expect(r).toEqual({ released: false, message: "Kept blocked." });
     }
@@ -214,6 +358,60 @@ describe("a person lifts the block", () => {
     const before = readFileSync(path, "utf8");
     expect((await release(ledger, first.permit_hash, never)).released).toBe(false);
     expect(readFileSync(path, "utf8")).toBe(before);
+  });
+
+  it("warns while the agent may still be about to pay, and not after", async () => {
+    const { call, ledger } = await agent();
+    const first = await call("gate_check_x402", buy());
+    const row = ledger.findPermit(first.permit_hash)!;
+    const ended = "d".repeat(64);
+    ledger.append({ ...row, permit_hash: ended, nonce: "ended", expires_at: new Date(Date.now() - 1000).toISOString() });
+    let shown = "";
+    const keep = async (q: string) => ((shown = q), "");
+    await release(ledger, first.permit_hash, keep);
+    expect(shown).toContain("This permit has not ended.");
+    expect(shown).toContain(row.expires_at!);
+    await release(ledger, ended, keep);
+    expect(shown).not.toContain("has not ended");
+  });
+
+  it("says so when another payment for the same purchase is still open", async () => {
+    const { call, ledger, path } = await agent();
+    const first = await call("gate_check_x402", buy());
+    const other = "e".repeat(64);
+    ledger.append({ ...ledger.findPermit(first.permit_hash)!, permit_hash: other, nonce: "other" });
+    const r = await release(ledger, first.permit_hash, async () => "allow again");
+    expect(r.released).toBe(true);
+    expect(r.message).toContain("still blocked by another payment");
+    expect(r.message).toContain(releaseCommand(path, other));
+    expect((await call("gate_check_x402", buy())).allow).toBe(false);
+  });
+
+  it("writes nothing if the payment was recorded while the person was looking", async () => {
+    const { call, outcome, ledger, path } = await agent();
+    const first = await call("gate_check_x402", buy());
+    let before = "";
+    const r = await release(ledger, first.permit_hash, async () => {
+      await outcome(first.permit_hash, "settled", TX);
+      before = readFileSync(path, "utf8");
+      return "allow again";
+    });
+    expect(r.released).toBe(false);
+    expect(readFileSync(path, "utf8")).toBe(before);
+  });
+
+  it("does not write while another gate is deciding", async () => {
+    const { call, ledger, path } = await agent();
+    const first = await call("gate_check_x402", buy());
+    const before = readFileSync(path, "utf8");
+    await expect(release(ledger, first.permit_hash, async () => (writeFileSync(`${path}.lock`, ""), "allow again")))
+      .rejects.toThrow("another gate process holds");
+    expect(readFileSync(path, "utf8")).toBe(before);
+  }, 10_000);
+
+  it("needs a terminal on both sides", () => {
+    const [yes, no] = [{ isTTY: true }, {}];
+    expect([atTerminal(yes, yes), atTerminal(yes, no), atTerminal(no, yes), atTerminal(no, no)]).toEqual([true, false, false, false]);
   });
 
   it("shows no control characters from the agent or the seller", async () => {
@@ -252,6 +450,22 @@ describe("the command", () => {
     expect(() => process.kill(pid, 0)).toThrow();
     expect(existsSync(`${path}.lock`)).toBe(false);
   }, 20_000);
+
+  it("writes nothing but protocol messages to stdout", () => {
+    const init = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } } };
+    const r = spawnSync(process.execPath, ["--import", "tsx", CLI, "--stdio"], {
+      encoding: "utf8", input: `${JSON.stringify(init)}\n`, env: { ...process.env, GATE_LEDGER_PATH: newPath() },
+    });
+    const lines = r.stdout.trim().split("\n");
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0]!)).toMatchObject({ jsonrpc: "2.0", id: 1 });
+  }, 20_000);
+
+  it("refuses a ledger path that depends on the folder it starts in", () => {
+    for (const path of ["ledger.jsonl", "./data/ledger.jsonl", "~/ledger.jsonl"]) {
+      expect(() => loadConfig({ GATE_LEDGER_PATH: path })).toThrow("must be a full path");
+    }
+  });
 
   it("does not lift a block for a program that pipes in the words", async () => {
     const { call, path } = await agent();

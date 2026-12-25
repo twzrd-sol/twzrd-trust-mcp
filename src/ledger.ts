@@ -159,14 +159,20 @@ export class JsonlLedger {
     return this.readAll().some((e) => e.permit_hash === permitHash && resolves(e));
   }
 
-  /** Whether this transaction or charge id was already recorded for another payment. */
+  /**
+   * Whether this transaction or charge id was already given for another
+   * payment. Notes and refused attempts count too: the id of a payment
+   * that was refunded, or written down wrongly, says nothing about a
+   * later one. An attempt that named no payment does not count, and
+   * neither does one refused here, because the id belongs to the first.
+   */
   refUsedElsewhere(ref: string, permitHash: string): boolean {
     return this.readAll().some(
       (e) =>
+        e.type === "gate_record_settlement" &&
         e.permit_hash !== permitHash &&
-        resolves(e) &&
-        !e.released_by_person &&
-        sameRef(e.settlement_ref ?? "", ref),
+        !e.deny_reasons?.some((r) => r === "unknown_permit" || r === "settlement_ref_reused") &&
+        mentions(String(e.settlement_ref ?? ""), ref),
     );
   }
 
@@ -188,7 +194,9 @@ export class JsonlLedger {
   findPendingDuplicate(opts: {
     resourceUrl: string;
     amountMicro: bigint;
-    excludeNonce: string;
+    excludeNonce?: string;
+    /** A permit to treat as resolved, for the answer to the call that resolves it. */
+    resolvedNow?: string;
   }): LedgerEntry | undefined {
     const entries = this.readAll();
     const resolvedPermits = new Set(
@@ -196,12 +204,13 @@ export class JsonlLedger {
         .filter((e) => e.permit_hash && resolves(e))
         .map((e) => e.permit_hash as string),
     );
+    if (opts.resolvedNow) resolvedPermits.add(opts.resolvedNow);
     const resource = resourceKey(opts.resourceUrl);
     return entries.find((e) => {
       if (e.type !== "gate_check_permit") return false;
       if (e.allow !== true) return false;
       if (resourceKey(e.resource_url!) !== resource) return false;
-      if (e.nonce === opts.excludeNonce) return false;
+      if (opts.excludeNonce !== undefined && e.nonce === opts.excludeNonce) return false;
       if (amountToMicroUsd(e.exact_amount!, e.currency!) !== opts.amountMicro) return false;
       if (e.permit_hash && resolvedPermits.has(e.permit_hash)) return false;
       return true;
@@ -240,9 +249,18 @@ function resolves(e: LedgerEntry): boolean {
   );
 }
 
-/** A Base transaction id is hex, so letter case carries no meaning. In every other id it does. */
-function sameRef(a: string, b: string): boolean {
-  return a === b || (a.startsWith("0x") && a.toLowerCase() === b.toLowerCase());
+/**
+ * Whether the text contains the id as a whole word. A Base transaction
+ * id is hex, so its letter case carries no meaning. In other ids it does.
+ */
+function mentions(text: string, id: string): boolean {
+  const fold = (s: string): string => (id.startsWith("0x") ? s.toLowerCase() : s);
+  const [hay, needle] = [fold(text), fold(id)];
+  const joins = (char: string | undefined): boolean => char !== undefined && /\w/.test(char);
+  for (let i = hay.indexOf(needle); i !== -1; i = hay.indexOf(needle, i + 1)) {
+    if (!joins(hay[i - 1]) && !joins(hay[i + needle.length])) return true;
+  }
+  return false;
 }
 
 /**
@@ -262,7 +280,9 @@ function isEntry(value: unknown): value is LedgerEntry {
     typeof e.exact_amount === "string" &&
     amount.test(e.exact_amount) &&
     typeof e.resource_url === "string" &&
+    // Printed in a command that a person pastes into a shell.
     typeof e.permit_hash === "string" &&
+    /^[0-9a-f]{64}$/.test(e.permit_hash) &&
     typeof e.timestamp === "string" &&
     Number.isFinite(Date.parse(e.timestamp))
   );

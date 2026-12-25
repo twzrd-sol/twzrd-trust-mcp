@@ -52,8 +52,8 @@ export function releaseCommand(ledgerPath: string, permitHash: string): string {
  * it up. It stops "timeout" or "unknown" from passing as proof.
  */
 function looksLikeRef(ref: string, permit: LedgerEntry): boolean {
-  if (typeof ref !== "string") return false;
-  if (permit.rail !== "usdc_x402") return ref.trim().length > 0;
+  // Stripe ids and order numbers are one word with a digit in it.
+  if (permit.rail !== "usdc_x402") return /^(?=.*\d)[A-Za-z0-9_-]+$/.test(ref);
   return permit.network === "eip155:8453"
     ? /^0x[0-9a-fA-F]{64}$/.test(ref)
     : /^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(ref);
@@ -483,9 +483,9 @@ export class Gate {
 
     // ---- 15. Duplicate intent (same payment already pending) ----
     // Scoped to this one payment identity only: other resources and
-    // amounts are unaffected. The block lifts only
-    // when an outcome is recorded for the first permit (settled /
-    // failed / refunded). Expiry does not lift it.
+    // amounts are unaffected. The block lifts only when the first
+    // permit is recorded as settled with its transaction id, or when a
+    // person lifts it. Expiry does not lift it.
     let duplicateIntentHash: string | null = null;
     try {
       duplicateIntentHash = Gate.computeDuplicateIntentHash(input);
@@ -621,6 +621,7 @@ export class Gate {
         timestamp: new Date().toISOString(),
         recorded: false,
         still_blocked: true,
+        blocked_by: null,
         deny_reasons: [err instanceof LedgerError ? err.code : "ledger_unreadable"],
         permit_hash: input.permit_hash,
         mode: this.config.mode,
@@ -632,6 +633,7 @@ export class Gate {
     const decisionId = randomUUID();
     const timestamp = new Date().toISOString();
     const denyReasons: string[] = [];
+    const ref = String(input.settlement_ref).trim();
 
     const permit = this.ledger.findPermit(input.permit_hash);
     if (!permit) denyReasons.push("unknown_permit");
@@ -641,20 +643,28 @@ export class Gate {
     ) {
       denyReasons.push("settlement_amount_mismatch");
     } else if (input.status === "settled") {
-      const ref = input.settlement_ref;
       if (!looksLikeRef(ref, permit)) denyReasons.push("settlement_ref_invalid");
       else if (this.ledger.refUsedElsewhere(ref, input.permit_hash)) denyReasons.push("settlement_ref_reused");
     }
 
     // An agent's "failed" or "refunded" is kept as a note. It lifts nothing.
-    const stillBlocked = input.status !== "settled" && !this.ledger.isResolved(input.permit_hash);
+    // Another payment for the same purchase can also be open, so ask the
+    // same question the next check will ask.
+    const blockedBy = permit
+      ? (this.ledger.findPendingDuplicate({
+          resourceUrl: permit.resource_url!,
+          amountMicro: amountToMicroUsd(permit.exact_amount!, permit.currency!),
+          resolvedNow: input.status === "settled" && denyReasons.length === 0 ? input.permit_hash : undefined,
+        })?.permit_hash ?? null)
+      : null;
+    const stillBlocked = permit ? blockedBy !== null : null;
 
     const entry: LedgerEntry = {
       decision_id: decisionId,
       timestamp,
       type: "gate_record_settlement",
       permit_hash: input.permit_hash,
-      settlement_ref: input.settlement_ref,
+      settlement_ref: ref,
       settlement_status: input.status,
       settled_amount: input.settled_amount,
       settled_currency: input.settled_currency,
@@ -663,44 +673,22 @@ export class Gate {
       source: "twzrd-trust-mcp",
     };
 
-    if (denyReasons.length > 0) {
-      // Still append the rejected settlement attempt for audit.
-      try {
-        this.ledger.append(entry);
-      } catch {
-        denyReasons.push("ledger_append_failed");
-      }
-      return {
-        decision_id: decisionId,
-        timestamp,
-        recorded: false,
-        still_blocked: true,
-        deny_reasons: denyReasons,
-        permit_hash: input.permit_hash,
-        mode: this.config.mode,
-      };
-    }
-
+    // A refused attempt is written down too, for audit.
+    let written = true;
     try {
       this.ledger.append(entry);
     } catch {
-      return {
-        decision_id: decisionId,
-        timestamp,
-        recorded: false,
-        still_blocked: true,
-        deny_reasons: ["ledger_append_failed"],
-        permit_hash: input.permit_hash,
-        mode: this.config.mode,
-      };
+      written = false;
+      denyReasons.push("ledger_append_failed");
     }
 
     return {
       decision_id: decisionId,
       timestamp,
-      recorded: true,
-      still_blocked: stillBlocked,
-      deny_reasons: [],
+      recorded: denyReasons.length === 0,
+      still_blocked: written ? stillBlocked : true,
+      blocked_by: written ? blockedBy : null,
+      deny_reasons: denyReasons,
       permit_hash: input.permit_hash,
       mode: this.config.mode,
     };

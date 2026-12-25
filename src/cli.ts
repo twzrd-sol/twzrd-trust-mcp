@@ -2,13 +2,13 @@
 import { createInterface } from "node:readline/promises";
 import { loadConfig } from "./config.js";
 import { JsonlLedger } from "./ledger.js";
-import { release } from "./release.js";
+import { atTerminal, release } from "./release.js";
 import { start, startStdio } from "./server.js";
 
 const args = process.argv.slice(2);
 
 async function releaseCommand(permitHash: string): Promise<void> {
-  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+  if (!atTerminal(process.stdin, process.stdout)) {
     throw new Error("--release needs a person at a terminal. Run it there yourself.");
   }
   const io = createInterface({ input: process.stdin, output: process.stdout });

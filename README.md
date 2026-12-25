@@ -83,9 +83,10 @@ Two things lift the block:
 
 - **The payment went through.** The agent records `settled` with the transaction id
   from the wallet or the seller. For x402 it must look like one from that network. An
-  id already used for another payment is refused.
+  id already given for another payment is refused, even if it was only in a note.
 - **You checked, and it did not.** Run the command from the refusal in a terminal. It
-  shows the payment and asks you to type `allow again`:
+  shows the payment and asks you to type `allow again`. If the permit has not ended,
+  stop the agent first: it may still be about to pay.
 
   ```sh
   npx twzrd-trust-mcp --release PERMIT_HASH
@@ -123,7 +124,7 @@ Tempo, so it cannot check an OpenRouter top-up paid that way.
 | `GATE_ALLOWLIST` | empty: comma-separated seller ids or addresses |
 | `GATE_ALLOWLIST_PATH` | none: a JSON file with a list of them |
 | `GATE_MAX_PER_TX_USD`, `GATE_MAX_X402_USDC`, `GATE_MAX_DAILY_USD` | 25, 5, 50 |
-| `GATE_LEDGER_PATH` | `~/.twzrd/trust-mcp/ledger.jsonl` |
+| `GATE_LEDGER_PATH` | `~/.twzrd/trust-mcp/ledger.jsonl`: a full path, starting at the root |
 | `PORT` | 3003 |
 
 Every gate that guards the same wallet must use the same record file, on a local
@@ -135,13 +136,13 @@ disk. Deleting it forgets every payment.
   resource address, counts as a new payment. If a seller adds a fee for one way of
   paying, switching to it changes the price.
 - Two sellers that use the same resource address and price block each other until the
-  first outcome is recorded.
+  gate knows what happened to the first payment.
 - An allowed payment counts toward the daily limit even if it later failed or was
   refunded.
 - After `settled` is recorded, the same purchase is allowed again. The gate cannot
   tell a second purchase from an agent that forgot the first.
 - The gate does not look up a transaction id, so an agent that invents a well-formed
-  one gets past it. For Stripe it accepts any text as the charge id.
+  one gets past it. For Stripe it accepts any single word with a digit in it.
 - `approval` and `confirmation_ref` are taken on trust. The gate does not check that a
   person agreed.
 - An agent that can run any command or edit the record file can lift a block itself.
@@ -171,9 +172,14 @@ These are the fields of `gate_check_permit`. `gate_check_x402` fills them in for
 
 ## Changes in 0.2.0
 
+**Stop every older gate before you upgrade.** One that is still running on the same
+record file follows the old rules and lets an agent lift a block.
+
 - An agent can no longer lift a block by recording `failed` or `refunded`. A person
   does it with `--release`. Blocks that 0.1.1 lifted that way are back.
-- `settled` needs a transaction id that fits the network and was not used before.
+- `settled` needs a transaction id that fits the network and was not given for another
+  payment.
+- `GATE_LEDGER_PATH` must be a full path. A relative one gave each folder its own record.
 - `gate_check_x402` takes the seller's payment option as it is. Before, an agent had to
   compute a SHA-256 and know an undocumented prefix.
 - `--stdio` lets the agent start the gate itself.
@@ -190,7 +196,7 @@ These are the fields of `gate_check_permit`. `gate_check_x402` fills them in for
 - A damaged or incomplete record now stops payments. 0.1.0 skipped it.
 - `npx twzrd-trust-mcp` starts the server.
 - The record file moved from `./data/ledger.jsonl` to your home folder. To keep using
-  the old one, set `GATE_LEDGER_PATH`.
+  the old one, set `GATE_LEDGER_PATH` to its full path.
 - A mistyped limit is now an error. 0.1.0 used the highest limit instead.
 - `gate_status` shows the key that signs permits, and requests addressed to another
   host name are refused.

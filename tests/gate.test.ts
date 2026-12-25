@@ -690,7 +690,7 @@ describe("duplicate-intent block — double-charge guard", () => {
     expect(
       gate.recordSettlement({
         permit_hash: "a".repeat(64),
-        settlement_ref: "pi_found_in_the_dashboard",
+        settlement_ref: "pi_3FoundInTheDashboard",
         status: "settled",
         settled_amount: "10.00",
         settled_currency: "USD",

@@ -13,7 +13,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 
 export const MAX_PER_TX_USD = 25;
 export const MAX_X402_USDC = 5;
@@ -102,6 +102,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GateConfig {
     port: num(env, "PORT", 3003),
   };
 
+  // Two agents started in two folders would each get their own record.
+  if (!isAbsolute(config.ledgerPath)) {
+    throw new Error(`GATE_LEDGER_PATH must be a full path starting at the root, got "${config.ledgerPath}"`);
+  }
   if (config.maxPerTxUsd <= 0) throw new Error("GATE_MAX_PER_TX_USD must be > 0");
   if (config.maxX402Usdc <= 0) throw new Error("GATE_MAX_X402_USDC must be > 0");
   if (config.maxDailyUsd <= 0) throw new Error("GATE_MAX_DAILY_USD must be > 0");

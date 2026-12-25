@@ -1,7 +1,7 @@
 {
   "name": "twzrd-trust-mcp",
   "version": "0.2.0",
-  "description": "Local MCP server an agent asks before it pays. Checks the quote, an allowlist and spending caps, and refuses a payment it already allowed until the outcome is recorded. Stripe cards and tokens, USDC over x402 on Base and Solana. Never pays or holds a wallet key.",
+  "description": "Local MCP server an agent asks before it pays. Checks the quote, an allowlist and spending caps, and refuses a payment it already allowed until it is known what happened to it. Stripe cards and tokens, USDC over x402 on Base and Solana. Never pays or holds a wallet key.",
   "type": "module",
   "bin": {
     "twzrd-trust-mcp": "dist/src/cli.js"

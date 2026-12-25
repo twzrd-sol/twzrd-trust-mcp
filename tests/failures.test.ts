@@ -234,6 +234,8 @@ describe("an allowed payment the gate cannot read back", () => {
     ["exact_amount", "5"],
     ["resource_url", undefined],
     ["permit_hash", null],
+    ["permit_hash", "$(touch oops)"],
+    ["permit_hash", "A".repeat(64)],
     ["timestamp", "yesterday"],
     ["allow", "true"],
     ["type", "payment"],

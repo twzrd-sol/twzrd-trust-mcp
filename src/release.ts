@@ -6,10 +6,15 @@
  * the payment, and waits for a person to type the answer.
  */
 import { randomUUID } from "node:crypto";
-import type { JsonlLedger } from "./ledger.js";
-import type { LedgerEntry } from "./types.js";
+import { releaseCommand } from "./gate.js";
+import { amountToMicroUsd, type JsonlLedger } from "./ledger.js";
 
 export const RELEASE_WORDS = "allow again";
+
+/** A person can only answer if both ends are a terminal. A pipe on either side means a program. */
+export function atTerminal(input: { isTTY?: boolean }, output: { isTTY?: boolean }): boolean {
+  return input.isTTY === true && output.isTTY === true;
+}
 
 /** These strings come from an agent or a seller. Keep them from moving the cursor or hiding text. */
 const plain = (s: unknown): string => String(s).replace(/[^\x20-\x7e]/g, "?");
@@ -19,26 +24,43 @@ export async function release(
   permitHash: string,
   ask: (question: string) => Promise<string>,
 ): Promise<{ released: boolean; message: string }> {
-  const find = (): LedgerEntry | undefined => ledger.withLock(() => ledger.findPermit(permitHash));
-  const permit = find();
+  const permit = ledger.withLock(() => ledger.findPermit(permitHash));
   if (!permit) return { released: false, message: `No allowed payment with that permit in ${ledger.path}` };
-  if (ledger.withLock(() => ledger.isResolved(permitHash))) {
-    return { released: false, message: "This payment is not blocked. Nothing changed." };
+  /** Another payment for the same purchase that nobody has accounted for. */
+  const other = (): string => {
+    const open = ledger.findPendingDuplicate({
+      resourceUrl: permit.resource_url!,
+      amountMicro: amountToMicroUsd(permit.exact_amount!, permit.currency!),
+    });
+    return open
+      ? `\nThe same purchase is still blocked by another payment. Check that one too:\n  ${releaseCommand(ledger.path, open.permit_hash!)}`
+      : "";
+  };
+  const known = ledger.withLock(() => (ledger.isResolved(permitHash) ? other() : null));
+  if (known !== null) {
+    return { released: false, message: `Nothing changed: it is already known what happened to this payment.${known}` };
   }
+  const running = !(Date.parse(permit.expires_at ?? "") <= Date.now());
   const answer = await ask(
     [
       `Payment:  ${plain(permit.exact_amount)} ${plain(permit.currency)}`,
       `To:       ${plain(permit.merchant_or_recipient)}`,
       `For:      ${plain(permit.resource_url)}`,
       `Allowed:  ${plain(permit.timestamp)}`,
+      `Until:    ${plain(permit.expires_at)}`,
       "",
+      ...(running ? ["This permit has not ended. The agent may still be about to pay. Stop it, or wait.", ""] : []),
       "Look in the wallet, or ask the seller, before you answer.",
       "If this payment went through, allowing it again can charge you twice.",
       `Type "${RELEASE_WORDS}" to lift the block, or press Enter to keep it: `,
     ].join("\n"),
   );
   if (answer.trim().toLowerCase() !== RELEASE_WORDS) return { released: false, message: "Kept blocked." };
-  ledger.withLock(() =>
+  return ledger.withLock(() => {
+    // The agent may have found and recorded the payment in the meantime.
+    if (ledger.isResolved(permitHash)) {
+      return { released: false, message: `Nothing changed: the payment was recorded while you were looking.${other()}` };
+    }
     ledger.append({
       decision_id: randomUUID(),
       timestamp: new Date().toISOString(),
@@ -52,7 +74,8 @@ export async function release(
       deny_reasons: [],
       mode: permit.mode,
       source: "twzrd-trust-mcp",
-    }),
-  );
-  return { released: true, message: "Lifted. The same payment can be allowed again." };
+    });
+    const open = other();
+    return { released: true, message: open ? `Lifted.${open}` : "Lifted. The same payment can be allowed again." };
+  });
 }
